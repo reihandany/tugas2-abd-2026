@@ -1,155 +1,681 @@
-from typing import List, Optional
+"""Backend analitik LA 311: DuckDB (cleaning + query SQL) -> hasil Polars.
+
+Alur:
+    Parquet mentah (data/raw/2024.parquet, tidak diubah)
+    -> DuckDB view `laporan` (cleaning + kolom turunan dihitung saat query)
+    -> agregasi SQL -> hasil berupa Polars DataFrame -> Streamlit/Plotly
+
+Tidak ada file hasil cleaning yang ditulis: file mentah dibaca langsung
+oleh DuckDB (kolom yang tidak dipakai tidak ikut dibaca dari disk).
+
+Semua fungsi query_* menerima `filters` (opsional) sehingga filter sidebar
+(tanggal, kategori, wilayah, status) otomatis berlaku di semua grafik.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+
 import duckdb
 import polars as pl
 
+# ---------------------------------------------------------------------------
+# Konfigurasi
+# ---------------------------------------------------------------------------
+RAW_PATH = Path("data/raw/2024.parquet")
+AGG_PATH = Path("data/processed/agg_daily.parquet")  # opsional (export_agregat)
 
-def _execute_to_polars(con: duckdb.DuckDBPyConnection, sql: str) -> pl.DataFrame:
-    """Helper konversi kueri SQL DuckDB ke Polars DataFrame yang kompatibel lintas versi DuckDB."""
-    try:
-        return con.sql(sql).pl()
-    except (AttributeError, Exception):
-        return pl.from_arrow(con.execute(sql).arrow())
+TAHUN_DATA = 2024  # batas "laporan selesai" pada query masuk vs selesai
+
+# Kolom yang harus ada di file mentah
+KOLOM_WAJIB = {
+    "SRNumber", "CreatedDate", "UpdatedDate", "ClosedDate",
+    "RequestType", "Status", "Owner", "RequestSource",
+    "Direction", "StreetName", "Suffix", "ZipCode",
+    "Latitude", "Longitude", "NCName", "APC",
+}
+
+OWNER_NAMES = {
+    "LASAN": "LA Sanitation",
+    "OCB": "Office of Community Beautification",
+    "BSL": "Bureau of Street Lighting",
+    "ITA": "Information Technology Agency",
+    "LADWP": "Dept. of Water and Power",
+    "BSS": "Bureau of Street Services",
+    "RAP": "Recreation and Parks",
+    "LADOT": "Dept. of Transportation",
+    "LADBS": "Dept. of Building and Safety",
+    "LAAS": "Animal Services",
+}
 
 
-def query_ringkasan_wilayah(con: duckdb.DuckDBPyConnection, table_name: str = "transaksi") -> pl.DataFrame:
-    """Melakukan agregasi metrik data berdasarkan wilayah menggunakan DuckDB in-process.
+# ===========================================================================
+# KONEKSI DUCKDB + CLEANING (view `laporan`)
+# ===========================================================================
+def _sql_owner_name() -> str:
+    kasus = " ".join(
+        f"WHEN '{kode}' THEN '{nama}'" for kode, nama in OWNER_NAMES.items()
+    )
+    return f"CASE COALESCE(Owner, 'Unknown') {kasus} ELSE COALESCE(Owner, 'Unknown') END"
 
-    Args:
-        con: Koneksi database DuckDB aktif.
-        table_name: Nama tabel atau path file Parquet.
 
-    Returns:
-        pl.DataFrame: DataFrame Polars berisi ringkasan agregasi per wilayah.
-    """
-    sql = f"""
+def _sql_cleaning(sumber: str) -> str:
+    """SELECT yang membersihkan data mentah dan membentuk kolom turunan."""
+    return f"""
         SELECT
-            wilayah,
-            COUNT(*) AS total_transaksi,
-            ROUND(AVG(nilai_metrik), 2) AS rata_rata_metrik,
-            ROUND(MIN(nilai_metrik), 2) AS nilai_minimum,
-            ROUND(MAX(nilai_metrik), 2) AS nilai_maksimum,
-            ROUND(SUM(nilai_metrik), 2) AS total_metrik
-        FROM {table_name}
-        GROUP BY wilayah
-        ORDER BY total_transaksi DESC;
+            SRNumber,
+            CAST(CreatedDate AS TIMESTAMP)                     AS CreatedDate,
+            CAST(UpdatedDate AS TIMESTAMP)                     AS UpdatedDate,
+            CAST(ClosedDate  AS TIMESTAMP)                     AS ClosedDate,
+            CAST(CreatedDate AS DATE)                          AS created_day,
+            DATE_TRUNC('month', CAST(CreatedDate AS TIMESTAMP)) AS created_month,
+            COALESCE(RequestType, 'Unknown')                   AS RequestType,
+            COALESCE(Status, 'Unknown')                        AS Status,
+            CASE
+                WHEN Status = 'Closed'                         THEN 'Closed'
+                WHEN Status IN ('Open', 'Pending', 'Forward')  THEN 'Open'
+                WHEN Status = 'Cancelled'                      THEN 'Cancelled'
+                WHEN Status = 'Referred Out'                   THEN 'Referred Out'
+                ELSE 'Lainnya'
+            END                                                AS status_group,
+            COALESCE(Owner, 'Unknown')                         AS Owner,
+            {_sql_owner_name()}                                AS owner_name,
+            RequestSource,
+            CASE
+                WHEN StreetName IS NULL OR TRIM(StreetName) = '' THEN 'Unknown'
+                ELSE CONCAT_WS(' ',
+                               NULLIF(TRIM(Direction), ''),
+                               TRIM(StreetName),
+                               NULLIF(TRIM(Suffix), ''))
+            END                                                AS street_full,
+            COALESCE(NCName, 'Unknown')                        AS nc_name,
+            COALESCE(APC, 'Unknown')                           AS apc,
+            NULLIF(ZipCode, 0)                                 AS zipcode,
+            Latitude,
+            Longitude,
+            -- durasi hanya valid untuk laporan Closed dengan ClosedDate >= CreatedDate
+            CASE
+                WHEN Status = 'Closed'
+                     AND ClosedDate IS NOT NULL
+                     AND ClosedDate >= CreatedDate
+                THEN CAST(DATE_DIFF('second', CreatedDate, ClosedDate) AS DOUBLE)
+                     / CAST(86400 AS DOUBLE)
+            END                                                AS duration_days,
+            CAST(1.0 AS DOUBLE)                                AS nilai_metrik
+        FROM read_parquet('{sumber}')
     """
-    return _execute_to_polars(con, sql)
 
 
-def query_agregasi_temporal(
-    con: duckdb.DuckDBPyConnection,
-    table_name: str = "transaksi",
-    time_col: str = "tanggal",
-    interval: str = "1 DAY"
-) -> pl.DataFrame:
-    """Melakukan windowing agregasi waktu menggunakan DuckDB.
+def get_connection(materialize: bool = False) -> duckdb.DuckDBPyConnection:
+    """Membuat koneksi DuckDB dengan `laporan` = data mentah yang sudah dibersihkan.
 
-    Args:
-        con: Koneksi DuckDB aktif.
-        table_name: Nama tabel atau file Parquet.
-        time_col: Nama kolom bertipe tanggal/waktu.
-        interval: Interval truncating waktu (misal '1 DAY', '1 MONTH').
-
-    Returns:
-        pl.DataFrame: Deret waktu hasil agregasi.
+    materialize=False (default): `laporan` berupa VIEW, data dibaca dari parquet
+        saat query (hemat memori).
+    materialize=True: `laporan` disalin ke tabel in-memory sekali di awal
+        (query lebih cepat, memakai lebih banyak RAM).
     """
-    sql = f"""
-        SELECT
-            date_trunc('{interval.split()[-1].lower()}', {time_col}) AS periode_waktu,
-            COUNT(*) AS volume,
-            ROUND(AVG(nilai_metrik), 2) AS rata_nilai,
-            ROUND(SUM(nilai_metrik), 2) AS total_nilai
-        FROM {table_name}
-        GROUP BY 1
-        ORDER BY 1 ASC;
-    """
-    return _execute_to_polars(con, sql)
+    if not RAW_PATH.exists():
+        raise FileNotFoundError(f"Dataset tidak ditemukan: {RAW_PATH}")
 
+    con = duckdb.connect(database=":memory:")
+    sumber = RAW_PATH.as_posix()
 
-def query_distribusi_kategori(con: duckdb.DuckDBPyConnection, table_name: str = "transaksi") -> pl.DataFrame:
-    """Menghitung sebaran frekuensi dan kontribusi persentase per kategori data."""
-    sql = f"""
-        WITH hitung_total AS (
-            SELECT COUNT(*) AS grand_total FROM {table_name}
+    kolom = {
+        baris[0]
+        for baris in con.execute(
+            f"DESCRIBE SELECT * FROM read_parquet('{sumber}')"
+        ).fetchall()
+    }
+    kurang = KOLOM_WAJIB - kolom
+    if kurang:
+        raise ValueError(
+            f"Kolom berikut tidak ada di {RAW_PATH}: {sorted(kurang)}. "
+            "Pastikan file adalah dataset LA 311 asli."
         )
+
+    jenis = "TABLE" if materialize else "VIEW"
+    con.execute(f"CREATE {jenis} laporan AS {_sql_cleaning(sumber)}")
+    return con
+
+
+def execute_query(con, sql: str, params: list | None = None) -> pl.DataFrame:
+    """Jalankan SQL (dengan parameter) dan kembalikan Polars DataFrame.
+
+    Memakai cursor terpisah agar aman dipakai dari beberapa thread Streamlit.
+    """
+    cur = con.cursor()
+    try:
+        rel = cur.sql(sql, params=params or None)
+        fetch = getattr(rel, "to_arrow_table", None) or rel.fetch_arrow_table
+        return pl.from_arrow(fetch())
+    finally:
+        cur.close()
+
+
+# ===========================================================================
+# FILTER SIDEBAR
+# ===========================================================================
+@dataclass(frozen=True)
+class Filters:
+    """Filter sidebar dashboard. Nilai None = tidak difilter."""
+    start_date: date | None = None
+    end_date: date | None = None
+    request_type: str | None = None
+    nc_name: str | None = None
+    status_group: str | None = None
+
+
+def _filtered_cte(filters: Filters | None) -> tuple[str, list]:
+    """CTE `f` = view laporan setelah filter sidebar (parameterized)."""
+    f = filters or Filters()
+    conds, params = [], []
+    if f.start_date:
+        conds.append("created_day >= ?")
+        params.append(f.start_date)
+    if f.end_date:
+        conds.append("created_day <= ?")
+        params.append(f.end_date)
+    if f.request_type:
+        conds.append("RequestType = ?")
+        params.append(f.request_type)
+    if f.nc_name:
+        conds.append("nc_name = ?")
+        params.append(f.nc_name)
+    if f.status_group:
+        conds.append("status_group = ?")
+        params.append(f.status_group)
+    where = " AND ".join(conds) if conds else "TRUE"
+    return f"f AS (SELECT * FROM laporan WHERE {where})", params
+
+
+def _run(con, select_sql: str, filters: Filters | None = None,
+         ctes: list[str] | None = None, params: list | None = None
+         ) -> pl.DataFrame:
+    """Susun `WITH f AS (...), <ctes> <select>` lalu jalankan.
+
+    `params` hanya untuk placeholder di select akhir (setelah CTE filter).
+    """
+    cte_f, p = _filtered_cte(filters)
+    parts = [cte_f] + (ctes or [])
+    sql = "WITH " + ",\n".join(parts) + "\n" + select_sql
+    return execute_query(con, sql, p + (params or []))
+
+
+# ===========================================================================
+# 1. OPSI FILTER SIDEBAR
+# ===========================================================================
+def query_rentang_tanggal(con):
+    return _run(con, """
+        SELECT MIN(created_day) AS tanggal_min,
+               MAX(created_day) AS tanggal_max
+        FROM f
+    """)
+
+
+def query_opsi_kategori(con):
+    return _run(con, """
+        SELECT RequestType AS kategori, COUNT(*) AS total_laporan
+        FROM f GROUP BY 1 ORDER BY total_laporan DESC
+    """)
+
+
+def query_opsi_wilayah(con):
+    return _run(con, """
+        SELECT nc_name AS wilayah, COUNT(*) AS total_laporan
+        FROM f GROUP BY 1 ORDER BY wilayah
+    """)
+
+
+def query_opsi_status(con):
+    return _run(con, """
+        SELECT status_group, COUNT(*) AS total_laporan
+        FROM f GROUP BY 1 ORDER BY total_laporan DESC
+    """)
+
+
+# ===========================================================================
+# 2. KPI & RINGKASAN
+# ===========================================================================
+def query_total_laporan(con, filters: Filters | None = None):
+    return _run(con, """
+        SELECT COUNT(*) AS total_laporan,
+               COUNT(DISTINCT SRNumber) AS laporan_unik
+        FROM f
+    """, filters)
+
+
+def query_kpi(con, filters: Filters | None = None):
+    """KPI header. Completion rate = Closed / (semua selain Cancelled)."""
+    return _run(con, """
         SELECT
-            t.kategori,
-            COUNT(*) AS jumlah_item,
-            ROUND(COUNT(*) * 100.0 / h.grand_total, 2) AS persentase_kontribusi,
-            ROUND(AVG(t.nilai_metrik), 2) AS rata_rata
-        FROM {table_name} t, hitung_total h
-        GROUP BY t.kategori, h.grand_total
-        ORDER BY jumlah_item DESC;
-    """
-    return _execute_to_polars(con, sql)
+            COUNT(*)                                              AS total_laporan,
+            COUNT(*) FILTER (WHERE status_group = 'Closed')       AS laporan_selesai,
+            COUNT(*) FILTER (WHERE status_group = 'Open')         AS laporan_terbuka,
+            COUNT(*) FILTER (WHERE status_group = 'Cancelled')    AS laporan_dibatalkan,
+            COUNT(*) FILTER (WHERE status_group = 'Referred Out') AS laporan_dialihkan,
+            ROUND(100.0::DOUBLE
+                  * COUNT(*) FILTER (WHERE status_group = 'Closed')
+                  / NULLIF(COUNT(*) FILTER (WHERE status_group <> 'Cancelled'), 0),
+                  2)                                              AS completion_rate_pct,
+            ROUND(MEDIAN(duration_days), 2)                       AS median_hari,
+            ROUND(AVG(duration_days), 2)                          AS rata_rata_hari
+        FROM f
+    """, filters)
 
 
-def query_top_n(
-    con: duckdb.DuckDBPyConnection,
-    table_name: str = "transaksi",
-    group_col: str = "wilayah",
-    metric_col: str = "nilai_metrik",
-    n: int = 10
-) -> pl.DataFrame:
-    """Mengambil Top-N grup berdasarkan jumlah agregat tertentu."""
-    sql = f"""
+def query_distribusi_status(con, filters: Filters | None = None,
+                            per_grup: bool = False):
+    """Distribusi status. per_grup=True memakai status_group (kelompok)."""
+    kolom = "status_group" if per_grup else "Status"
+    return _run(con, f"""
+        SELECT {kolom} AS status,
+               COUNT(*) AS total_laporan,
+               ROUND(100.0::DOUBLE * COUNT(*) / SUM(COUNT(*)) OVER (), 2)
+                   AS persentase
+        FROM f
+        GROUP BY 1
+        ORDER BY total_laporan DESC
+    """, filters)
+
+
+# ===========================================================================
+# 3. TAB 1 - TREN TEMPORAL
+# ===========================================================================
+def query_tren_bulanan(con, filters: Filters | None = None):
+    return _run(con, """
+        SELECT created_month AS bulan, COUNT(*) AS total_laporan
+        FROM f GROUP BY 1 ORDER BY 1
+    """, filters)
+
+
+def query_tren_harian(con, filters: Filters | None = None):
+    """Jumlah laporan per hari + moving average 7 dan 30 hari."""
+    return _run(con, """
         SELECT
-            {group_col},
-            COUNT(*) AS total_frekuensi,
-            ROUND(SUM({metric_col}), 2) AS akumulasi_metrik
-        FROM {table_name}
-        GROUP BY {group_col}
-        ORDER BY akumulasi_metrik DESC
-        LIMIT {n};
+            created_day AS tanggal,
+            COUNT(*)    AS total_laporan,
+            AVG(COUNT(*)) OVER (ORDER BY created_day
+                ROWS BETWEEN 6 PRECEDING AND CURRENT ROW)  AS ma_7,
+            AVG(COUNT(*)) OVER (ORDER BY created_day
+                ROWS BETWEEN 29 PRECEDING AND CURRENT ROW) AS ma_30
+        FROM f GROUP BY created_day ORDER BY created_day
+    """, filters)
+
+
+def query_masuk_vs_selesai(con, filters: Filters | None = None):
+    """Laporan masuk vs selesai per bulan.
+
+    Catatan: 'selesai' dihitung dari laporan yang dibuat dalam filter dan
+    ditutup (Closed) sebelum akhir TAHUN_DATA, dikelompokkan menurut bulan
+    ClosedDate.
     """
-    return _execute_to_polars(con, sql)
+    return _run(con, """
+        SELECT bulan,
+               COALESCE(masuk, 0)   AS masuk,
+               COALESCE(selesai, 0) AS selesai
+        FROM masuk FULL JOIN selesai USING (bulan)
+        ORDER BY bulan
+    """, filters, ctes=[
+        "masuk AS (SELECT created_month AS bulan, COUNT(*) AS masuk "
+        "FROM f GROUP BY 1)",
+        "selesai AS (SELECT DATE_TRUNC('month', ClosedDate) AS bulan, "
+        "COUNT(*) AS selesai FROM f "
+        "WHERE status_group = 'Closed' AND ClosedDate IS NOT NULL "
+        f"AND ClosedDate < TIMESTAMP '{TAHUN_DATA + 1}-01-01 00:00:00' "
+        "GROUP BY 1)",
+    ])
 
 
-
-def hitung_moving_average_polars(
-    df: pl.DataFrame,
-    col_name: str = "rata_nilai",
-    window_size: int = 7
-) -> pl.DataFrame:
-    """Menghitung rata-rata bergerak (moving average) menggunakan Polars Expressions.
-
-    Args:
-        df: DataFrame input dengan kolom terurut.
-        col_name: Nama kolom numerik target.
-        window_size: Ukuran jendela geser (misal 7 hari).
-
-    Returns:
-        pl.DataFrame: DataFrame dengan kolom baru berisi nilai moving average.
-    """
-    return df.with_columns(
-        pl.col(col_name)
-        .rolling_mean(window_size=window_size)
-        .round(2)
-        .alias(f"ma_{window_size}d")
-    )
+def query_pola_hari(con, filters: Filters | None = None):
+    return _run(con, """
+        SELECT ISODOW(CreatedDate) AS urut,
+               CASE ISODOW(CreatedDate)
+                   WHEN 1 THEN 'Senin'  WHEN 2 THEN 'Selasa'
+                   WHEN 3 THEN 'Rabu'   WHEN 4 THEN 'Kamis'
+                   WHEN 5 THEN 'Jumat'  WHEN 6 THEN 'Sabtu'
+                   ELSE 'Minggu' END AS hari,
+               COUNT(*) AS total_laporan
+        FROM f GROUP BY 1, 2 ORDER BY 1
+    """, filters)
 
 
-def deteksi_anomali_iqr_polars(
-    df: pl.DataFrame,
-    col_name: str = "nilai_metrik",
-    multiplier: float = 1.5
-) -> pl.DataFrame:
-    """Mendeteksi data pencilan (outlier) menggunakan metode Interquartile Range (IQR) di Polars.
+def query_pola_jam(con, filters: Filters | None = None):
+    return _run(con, """
+        SELECT HOUR(CreatedDate) AS jam, COUNT(*) AS total_laporan
+        FROM f GROUP BY 1 ORDER BY 1
+    """, filters)
 
-    Args:
-        df: DataFrame input.
-        col_name: Nama kolom numerik.
-        multiplier: Faktor pengali IQR (default 1.5).
 
-    Returns:
-        pl.DataFrame: DataFrame dengan kolom boolean 'is_outlier'.
-    """
-    q1 = df[col_name].quantile(0.25)
-    q3 = df[col_name].quantile(0.75)
-    iqr = q3 - q1
-    lower_bound = q1 - (multiplier * iqr)
-    upper_bound = q3 + (multiplier * iqr)
+def query_tren_top_kategori(con, filters: Filters | None = None, n: int = 5):
+    """Tren bulanan untuk n kategori terbanyak."""
+    return _run(con, """
+        SELECT created_month AS bulan, RequestType AS kategori,
+               COUNT(*) AS total_laporan
+        FROM f
+        WHERE RequestType IN (SELECT RequestType FROM top)
+        GROUP BY 1, 2 ORDER BY 1, 2
+    """, filters, ctes=[
+        f"top AS (SELECT RequestType FROM f GROUP BY 1 "
+        f"ORDER BY COUNT(*) DESC LIMIT {int(n)})"
+    ])
 
-    return df.with_columns(
-        ((pl.col(col_name) < lower_bound) | (pl.col(col_name) > upper_bound)).alias("is_outlier")
-    )
+
+# ===========================================================================
+# 4. TAB 2 - DISTRIBUSI & ANOMALI
+# ===========================================================================
+def query_top_10_jalan(con, filters: Filters | None = None, n: int = 10):
+    """Top-n jalan (jalan 'Unknown' tidak ikut diperingkat)."""
+    return _run(con, f"""
+        SELECT street_full AS nama_jalan, COUNT(*) AS total_laporan
+        FROM f
+        WHERE street_full <> 'Unknown'
+        GROUP BY 1
+        ORDER BY total_laporan DESC
+        LIMIT {int(n)}
+    """, filters)
+
+
+def query_distribusi_kategori(con, filters: Filters | None = None):
+    return _run(con, """
+        SELECT RequestType AS kategori,
+               COUNT(*) AS total_laporan,
+               ROUND(100.0::DOUBLE * COUNT(*) / SUM(COUNT(*)) OVER (), 2)
+                   AS persentase
+        FROM f GROUP BY 1 ORDER BY total_laporan DESC
+    """, filters)
+
+
+def query_kategori_donut(con, filters: Filters | None = None, top_n: int = 5):
+    """Untuk donut chart: top_n kategori + 'Others'."""
+    return _run(con, f"""
+        SELECT CASE WHEN rk <= {int(top_n)} THEN kategori ELSE 'Others' END
+                   AS kategori,
+               CAST(SUM(n) AS BIGINT) AS total_laporan,
+               ROUND(100.0::DOUBLE * SUM(n) / SUM(SUM(n)) OVER (), 2)
+                   AS persentase
+        FROM ranked
+        GROUP BY 1
+        ORDER BY total_laporan DESC
+    """, filters, ctes=[
+        "cnt AS (SELECT RequestType AS kategori, COUNT(*) AS n "
+        "FROM f GROUP BY 1)",
+        "ranked AS (SELECT *, ROW_NUMBER() OVER (ORDER BY n DESC) AS rk "
+        "FROM cnt)",
+    ])
+
+
+def query_kategori_status(con, filters: Filters | None = None, n: int = 10):
+    """Stacked bar: n kategori teratas x status_group."""
+    return _run(con, """
+        SELECT RequestType AS kategori, status_group,
+               COUNT(*) AS total_laporan
+        FROM f
+        WHERE RequestType IN (SELECT RequestType FROM top)
+        GROUP BY 1, 2 ORDER BY 1, 2
+    """, filters, ctes=[
+        f"top AS (SELECT RequestType FROM f GROUP BY 1 "
+        f"ORDER BY COUNT(*) DESC LIMIT {int(n)})"
+    ])
+
+
+def query_kategori_per_jalan(con, filters: Filters | None = None,
+                             n_jalan: int = 10):
+    """Komposisi kategori pada n jalan dengan laporan terbanyak."""
+    return _run(con, """
+        SELECT street_full AS nama_jalan, RequestType AS kategori,
+               COUNT(*) AS total_laporan
+        FROM f
+        WHERE street_full IN (SELECT street_full FROM top_jalan)
+        GROUP BY 1, 2 ORDER BY 1, total_laporan DESC
+    """, filters, ctes=[
+        f"top_jalan AS (SELECT street_full FROM f "
+        f"WHERE street_full <> 'Unknown' GROUP BY 1 "
+        f"ORDER BY COUNT(*) DESC LIMIT {int(n_jalan)})"
+    ])
+
+
+def query_distribusi_owner(con, filters: Filters | None = None):
+    return _run(con, """
+        SELECT owner_name AS departemen,
+               Owner      AS kode,
+               COUNT(*)   AS total_laporan,
+               ROUND(100.0::DOUBLE * COUNT(*) / SUM(COUNT(*)) OVER (), 2)
+                   AS persentase
+        FROM f GROUP BY 1, 2 ORDER BY total_laporan DESC
+    """, filters)
+
+
+def query_durasi_per_kategori(con, filters: Filters | None = None,
+                              min_laporan: int = 100):
+    """Waktu penyelesaian per kategori (hanya kategori dengan data cukup)."""
+    return _run(con, """
+        SELECT RequestType AS kategori,
+               COUNT(duration_days)                        AS n_selesai,
+               ROUND(AVG(duration_days), 2)                AS rata_rata_hari,
+               ROUND(MEDIAN(duration_days), 2)             AS median_hari,
+               ROUND(QUANTILE_CONT(duration_days, 0.9), 2) AS p90_hari
+        FROM f
+        GROUP BY 1
+        HAVING COUNT(duration_days) >= ?
+        ORDER BY rata_rata_hari DESC
+    """, filters, params=[int(min_laporan)])
+
+
+def query_durasi_per_owner(con, filters: Filters | None = None,
+                           min_laporan: int = 100):
+    """Waktu penyelesaian per instansi (instansi kecil dikeluarkan)."""
+    return _run(con, """
+        SELECT owner_name AS departemen,
+               COUNT(duration_days)            AS n_selesai,
+               ROUND(AVG(duration_days), 2)    AS rata_rata_hari,
+               ROUND(MEDIAN(duration_days), 2) AS median_hari
+        FROM f
+        GROUP BY 1
+        HAVING COUNT(duration_days) >= ?
+        ORDER BY rata_rata_hari DESC
+    """, filters, params=[int(min_laporan)])
+
+
+def query_anomali_harian(con, filters: Filters | None = None,
+                         z_min: float = 3.0):
+    """Hari dengan lonjakan/penurunan laporan tidak wajar (|z-score| > z_min)."""
+    return _run(con, """
+        SELECT d.created_day AS tanggal,
+               d.n           AS total_laporan,
+               ROUND((d.n - s.mu) / NULLIF(s.sd, 0), 2) AS z_score
+        FROM daily d CROSS JOIN stat s
+        WHERE ABS((d.n - s.mu) / NULLIF(s.sd, 0)) > ?
+        ORDER BY z_score DESC
+    """, filters, ctes=[
+        "daily AS (SELECT created_day, COUNT(*) AS n FROM f GROUP BY 1)",
+        "stat AS (SELECT AVG(n) AS mu, STDDEV_SAMP(n) AS sd FROM daily)",
+    ], params=[float(z_min)])
+
+
+# ===========================================================================
+# 5. TAB 3 - PETA / SPASIAL
+# ===========================================================================
+def query_peta_grid(con, filters: Filters | None = None, desimal: int = 2):
+    """Agregasi grid untuk density map (2 desimal ~ 1 km)."""
+    d = int(desimal)
+    return _run(con, f"""
+        SELECT ROUND(Latitude, {d})  AS lat,
+               ROUND(Longitude, {d}) AS lon,
+               COUNT(*)              AS total_laporan
+        FROM f
+        WHERE Latitude IS NOT NULL AND Longitude IS NOT NULL
+        GROUP BY 1, 2
+    """, filters)
+
+
+def query_peta_sampel(con, filters: Filters | None = None, n: int = 20000):
+    """Sampel titik acak (tetap, seed 42) agar scatter map tetap ringan."""
+    return _run(con, f"""
+        SELECT SRNumber, Latitude AS lat, Longitude AS lon,
+               RequestType AS kategori, status_group
+        FROM f
+        WHERE Latitude IS NOT NULL AND Longitude IS NOT NULL
+        USING SAMPLE reservoir({int(n)} ROWS) REPEATABLE (42)
+    """, filters)
+
+
+def query_distribusi_wilayah(con, filters: Filters | None = None,
+                             sertakan_unknown: bool = True):
+    """Per wilayah (Neighborhood Council): jumlah, completion rate, centroid."""
+    cond = "" if sertakan_unknown else "WHERE nc_name <> 'Unknown'"
+    return _run(con, f"""
+        SELECT nc_name AS wilayah,
+               COUNT(*) AS total_laporan,
+               ROUND(100.0::DOUBLE
+                     * COUNT(*) FILTER (WHERE status_group = 'Closed')
+                     / NULLIF(COUNT(*) FILTER (WHERE status_group <> 'Cancelled'), 0),
+                     2) AS completion_rate_pct,
+               ROUND(AVG(Latitude), 5)  AS lat,
+               ROUND(AVG(Longitude), 5) AS lon
+        FROM f
+        {cond}
+        GROUP BY 1
+        ORDER BY total_laporan DESC
+    """, filters)
+
+
+def query_distribusi_zip(con, filters: Filters | None = None):
+    return _run(con, """
+        SELECT zipcode, COUNT(*) AS total_laporan
+        FROM f WHERE zipcode IS NOT NULL
+        GROUP BY 1 ORDER BY total_laporan DESC
+    """, filters)
+
+
+def query_distribusi_apc(con, filters: Filters | None = None):
+    return _run(con, """
+        SELECT apc AS area_perencanaan, COUNT(*) AS total_laporan
+        FROM f GROUP BY 1 ORDER BY total_laporan DESC
+    """, filters)
+
+
+def query_hotspot(con, filters: Filters | None = None, n: int = 20,
+                  desimal: int = 3):
+    """Grid dengan konsentrasi laporan tertinggi."""
+    d = int(desimal)
+    return _run(con, f"""
+        SELECT ROUND(Latitude, {d})  AS lat,
+               ROUND(Longitude, {d}) AS lon,
+               COUNT(*)              AS total_laporan
+        FROM f
+        WHERE Latitude IS NOT NULL AND Longitude IS NOT NULL
+        GROUP BY 1, 2
+        ORDER BY total_laporan DESC
+        LIMIT {int(n)}
+    """, filters)
+
+
+# ===========================================================================
+# 6. TAB 4 - TABEL DETAIL (dibatasi + pagination)
+# ===========================================================================
+def query_tabel_detail(con, filters: Filters | None = None,
+                       limit: int = 100, offset: int = 0):
+    return _run(con, f"""
+        SELECT SRNumber     AS nomor_laporan,
+               CreatedDate  AS tanggal_laporan,
+               street_full  AS nama_jalan,
+               RequestType  AS jenis_pengaduan,
+               Status       AS status,
+               owner_name   AS departemen,
+               ClosedDate   AS tanggal_penyelesaian
+        FROM f
+        ORDER BY CreatedDate DESC, SRNumber
+        LIMIT {int(limit)} OFFSET {int(offset)}
+    """, filters)
+
+
+def query_jumlah_baris(con, filters: Filters | None = None) -> int:
+    """Total baris hasil filter (untuk pagination)."""
+    return _run(con, "SELECT COUNT(*) AS n FROM f", filters)["n"][0]
+
+
+# ===========================================================================
+# 7. PEMERIKSAAN KUALITAS DATA (untuk dokumentasi cleaning)
+# ===========================================================================
+def query_kualitas_data(con):
+    return _run(con, """
+        SELECT 'Jalan tidak diketahui (StreetName kosong)' AS pemeriksaan,
+               COUNT(*) AS jumlah FROM f WHERE street_full = 'Unknown'
+        UNION ALL
+        SELECT 'SRNumber duplikat', COUNT(*) - COUNT(DISTINCT SRNumber) FROM f
+        UNION ALL
+        SELECT 'ClosedDate lebih awal dari CreatedDate', COUNT(*)
+        FROM f WHERE ClosedDate IS NOT NULL AND ClosedDate < CreatedDate
+        UNION ALL
+        SELECT 'Status Closed tanpa ClosedDate', COUNT(*)
+        FROM f WHERE Status = 'Closed' AND ClosedDate IS NULL
+        UNION ALL
+        SELECT 'Punya ClosedDate tetapi status bukan Closed', COUNT(*)
+        FROM f WHERE Status <> 'Closed' AND ClosedDate IS NOT NULL
+        UNION ALL
+        SELECT 'Koordinat kosong', COUNT(*)
+        FROM f WHERE Latitude IS NULL OR Longitude IS NULL
+        UNION ALL
+        SELECT 'Koordinat di luar wilayah Los Angeles', COUNT(*)
+        FROM f WHERE Latitude NOT BETWEEN 33.6 AND 34.5
+                  OR Longitude NOT BETWEEN -118.8 AND -118.1
+        UNION ALL
+        SELECT 'Wilayah (NCName) tidak diketahui', COUNT(*)
+        FROM f WHERE nc_name = 'Unknown'
+        UNION ALL
+        SELECT 'ZipCode tidak valid / kosong', COUNT(*)
+        FROM f WHERE zipcode IS NULL
+    """)
+
+
+# ===========================================================================
+# 8. EKSPOR TABEL AGREGAT (opsional)
+# ===========================================================================
+def export_agregat(con, out_path: Path | str = AGG_PATH) -> Path:
+    """Simpan agregasi harian (bukan data mentah) ke parquet kecil."""
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    con.execute(f"""
+        COPY (
+            SELECT created_month, created_day, RequestType AS kategori,
+                   status_group, owner_name, nc_name,
+                   COUNT(*) AS n, AVG(duration_days) AS rata_rata_hari
+            FROM laporan
+            GROUP BY ALL
+        ) TO '{out_path.as_posix()}' (FORMAT PARQUET, COMPRESSION ZSTD)
+    """)
+    return out_path
+
+
+# ===========================================================================
+# Uji cepat: python src/queries.py
+# ===========================================================================
+if __name__ == "__main__":
+    con = get_connection()
+    uji = {
+        "total_laporan": query_total_laporan,
+        "kpi": query_kpi,
+        "distribusi_status": query_distribusi_status,
+        "distribusi_kategori": query_distribusi_kategori,
+        "kategori_donut": query_kategori_donut,
+        "distribusi_wilayah": query_distribusi_wilayah,
+        "top_10_jalan": query_top_10_jalan,
+        "tren_bulanan": query_tren_bulanan,
+        "tren_harian": query_tren_harian,
+        "masuk_vs_selesai": query_masuk_vs_selesai,
+        "distribusi_owner": query_distribusi_owner,
+        "durasi_per_kategori": query_durasi_per_kategori,
+        "durasi_per_owner": query_durasi_per_owner,
+        "anomali_harian": query_anomali_harian,
+        "peta_grid": query_peta_grid,
+        "hotspot": query_hotspot,
+        "tabel_detail": query_tabel_detail,
+        "kualitas_data": query_kualitas_data,
+    }
+    for nama, fn in uji.items():
+        df = fn(con)
+        print(f"[OK] {nama:<22} shape={df.shape}")
+    print(query_kpi(con))
+    print(query_kualitas_data(con))
