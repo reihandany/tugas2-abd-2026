@@ -1,24 +1,17 @@
-"""LA 311 Public Service Analytics - dashboard Streamlit (Apple Light, Black & White, Glossy).
+"""LA 311 Public Service Analytics - dashboard Streamlit (Apple Light, Blue & White, Glossy).
 
 Struktur mengikuti Bagian 5 proposal:
-    [RENCANA 1] KPI header          [RENCANA 2] Filter (di bawah KPI)
-    [RENCANA 3] Tab 1 Tren          [RENCANA 4] Tab 2 Distribusi & Anomali
-    [RENCANA 5] Tab 3 Peta          [RENCANA 6] Tab 4 Tabel detail
+    [RENCANA 1] KPI header (Bento: 1 Hero + 5 Compact)   [RENCANA 2] Filter (di bawah KPI)
+    [RENCANA 3] Tab 1 Tren                                [RENCANA 4] Tab 2 Distribusi & Anomali
+    [RENCANA 5] Tab 3 Peta                                [RENCANA 6] Tab 4 Tabel detail
 
 Semua data diambil dari src/queries.py (DuckDB -> Polars).
 Jalankan: streamlit run app.py
-
-Saran: simpan tema ini juga di .streamlit/config.toml agar tabel (st.dataframe) ikut serasi:
-    [theme]
-    base = "light"
-    primaryColor = "#000000"
-    backgroundColor = "#FFFFFF"
-    secondaryBackgroundColor = "#F5F5F7"
-    textColor = "#1D1D1F"
 """
 
 from __future__ import annotations
 
+import html
 import math
 from datetime import date
 from urllib.parse import quote
@@ -36,29 +29,32 @@ st.set_page_config(
 )
 
 # ---------------------------------------------------------------------------
-# Tema: skala hitam-putih tunggal (satu sumber kebenaran untuk seluruh UI)
+# Tema: palet biru & putih tunggal (satu sumber kebenaran untuk seluruh UI)
 # ---------------------------------------------------------------------------
-INK = "#000000"          # aksen utama: garis, titik, badge, tombol aktif
-OBSIDIAN = "#1D1D1F"     # teks utama
-GRAPHITE = "#3A3A3C"
-CHARCOAL = "#48484A"
-STEEL = "#636366"
-SLATE_GRAY = "#8E8E93"
-SILVER_GRAY = "#C7C7CC"
-LIGHT_GRAY = "#E5E5EA"
-MIST = "#F2F2F7"
-PRIMARY_BLACK = INK
+PRIMARY_BLUE = "#0066CC"     # aksen utama: garis, titik, badge, tombol aktif
+DEEP_BLUE = "#004999"        # biru tua untuk gradasi & kontras tinggi
+ROYAL_BLUE = "#1D4ED8"
+SKY_BLUE = "#3B82F6"
+SOFT_BLUE = "#60A5FA"
+ICE_BLUE = "#93C5FD"
+PALE_BLUE = "#DBEAFE"
+MIST_BLUE = "#EFF6FF"
 
-# Donut: skala abu bertahap dengan jarak terang yang jelas
-MONOCHROME = [INK, GRAPHITE, STEEL, SLATE_GRAY, SILVER_GRAY]
+OBSIDIAN = "#0F172A"         # teks utama
+MUTED_SLATE = "#526071"      # teks sekunder / label
+BORDER_GRAY = "#CBD5E1"
+PRIMARY_BLACK = PRIMARY_BLUE
 
-# Status laporan: tiap level berbeda jelas, tetap monokrom
+# Donut: skala biru bertahap dengan kontras jelas
+MONOCHROME = [DEEP_BLUE, PRIMARY_BLUE, SKY_BLUE, SOFT_BLUE, ICE_BLUE]
+
+# Status laporan: tiap level berbeda jelas dalam spektrum biru
 STATUS_COLORS = {
-    "Closed": INK,
-    "Open": CHARCOAL,
-    "Referred Out": SLATE_GRAY,
-    "Cancelled": SILVER_GRAY,
-    "Lainnya": LIGHT_GRAY,
+    "Closed": DEEP_BLUE,
+    "Open": PRIMARY_BLUE,
+    "Referred Out": SKY_BLUE,
+    "Cancelled": ICE_BLUE,
+    "Lainnya": PALE_BLUE,
 }
 
 # Warna titik peta per status (semantik, hanya dipakai di peta)
@@ -70,16 +66,18 @@ STATUS_MAP_COLORS = {
     "Lainnya": "#64748B",
 }
 
-# Warna angka KPI (semantik): total netral hitam, selesai hijau, terbuka kuning,
-# dibatalkan merah, dialihkan oranye, completion rate hijau.
+# Warna angka KPI: total biru primer, status memakai warna semantik
 KPI_VALUE_COLORS = {
-    "total": INK,
+    "total": PRIMARY_BLUE,
     "selesai": "#16A34A",
     "terbuka": "#D97706",
     "batal": "#DC2626",
     "alih": "#EA580C",
     "rate": "#16A34A",
 }
+
+# State filter aktif untuk membentuk judul lengkap pada setiap grafik
+ACTIVE_FILTERS: q.Filters | None = None
 
 # ---------------------------------------------------------------------------
 # Pustaka ikon vektor (gaya outline 24px, tebal 2) - dirender lewat CSS mask
@@ -95,6 +93,7 @@ ICONS: dict[str, str] = {
     "arrow-up-right": "<path d='M7 17 17 7'/><path d='M7 7h10v10'/>",
     "gauge": "<path d='m12 14 4-4'/><path d='M3.34 19a10 10 0 1 1 17.32 0'/>",
     "sliders": "<line x1='4' y1='21' x2='4' y2='14'/><line x1='4' y1='10' x2='4' y2='3'/><line x1='12' y1='21' x2='12' y2='12'/><line x1='12' y1='8' x2='12' y2='3'/><line x1='20' y1='21' x2='20' y2='16'/><line x1='20' y1='12' x2='20' y2='3'/><line x1='1' y1='14' x2='7' y2='14'/><line x1='9' y1='8' x2='15' y2='8'/><line x1='17' y1='16' x2='23' y2='16'/>",
+    "rotate-ccw": "<polyline points='1 4 1 10 7 10'/><path d='M3.51 15a9 9 0 1 0 2.13-9.36L1 10'/>",
     "calendar": "<rect x='3' y='4' width='18' height='18' rx='2' ry='2'/><line x1='16' y1='2' x2='16' y2='6'/><line x1='8' y1='2' x2='8' y2='6'/><line x1='3' y1='10' x2='21' y2='10'/>",
     "tag": "<path d='M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z'/><line x1='7' y1='7' x2='7.01' y2='7'/>",
     "map-pin": "<path d='M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z'/><circle cx='12' cy='10' r='3'/>",
@@ -118,7 +117,6 @@ ICONS: dict[str, str] = {
     "alert": "<path d='M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z'/><line x1='12' y1='9' x2='12' y2='13'/><line x1='12' y1='17' x2='12.01' y2='17'/>",
 }
 
-# Urutan ikon pada keempat tab
 TAB_ICONS = ["trending-up", "pie-chart", "map-pin", "table"]
 
 
@@ -144,6 +142,7 @@ def build_icon_css() -> str:
             f'.stTabs [data-baseweb="tab"]:nth-child({i})::before', n
         )
     css += _mask_rule('[data-testid="stExpander"] summary::before', "alert")
+    css += _mask_rule('.st-key-btn_reset_filter button::before', "rotate-ccw")
     return css
 
 
@@ -151,7 +150,7 @@ def build_icon_css() -> str:
 # Helper UI
 # ---------------------------------------------------------------------------
 def section_header(icon_name: str, title: str):
-    """Subheader dengan badge hitam glossy + ikon putih."""
+    """Subheader dengan badge biru glossy + ikon putih."""
     st.markdown(
         f"""
         <div class="apple-section-title">
@@ -166,7 +165,7 @@ def section_header(icon_name: str, title: str):
 
 
 def field_label(icon_name: str, text: str):
-    """Label kontrol/filter dengan badge ikon hitam."""
+    """Label kontrol/filter dengan badge ikon biru."""
     st.markdown(
         f"""
         <div class="apple-field-label">
@@ -181,7 +180,7 @@ def field_label(icon_name: str, text: str):
 
 
 def icon_caption(icon_name: str, text: str):
-    """Caption keterangan dengan ikon vektor."""
+    """Caption keterangan dengan ikon vektor biru."""
     st.markdown(
         f"""
         <div class="apple-icon-caption">
@@ -195,21 +194,150 @@ def icon_caption(icon_name: str, text: str):
     )
 
 
-def render_kpi_card(icon_name: str, label: str, value: str, value_color: str = INK):
-    """Kartu KPI putih glossy dengan badge ikon hitam."""
+def render_hero_kpi_card(
+    icon_name: str,
+    label: str,
+    value: str,
+    subtitle: str,
+    median_text: str,
+    lainnya_text: str,
+):
+    """Kartu KPI Hero besar (biru glossy) dengan ringkasan metrik di bagian bawah."""
     st.markdown(
         f"""
-        <div class="apple-kpi-card">
-            <div class="apple-kpi-top">
-                <span class="apple-kpi-icon">
-                    <span class="apple-svg-icon icon-{icon_name}"></span>
-                </span>
-                <span class="apple-kpi-label">{label}</span>
+        <div class="apple-kpi-hero">
+            <div>
+                <div class="apple-kpi-hero-header">
+                    <div class="apple-kpi-hero-icon">
+                        <span class="apple-svg-icon icon-{icon_name}"></span>
+                    </div>
+                    <span class="apple-kpi-hero-badge">RINGKASAN UTAMA</span>
+                </div>
+                <div class="apple-kpi-hero-label">{label}</div>
+                <div class="apple-kpi-hero-value">{value}</div>
+                <div class="apple-kpi-hero-sub">{subtitle}</div>
             </div>
-            <div class="apple-kpi-value" style="color: {value_color};">{value}</div>
+            <div class="apple-kpi-hero-footer">
+                <span class="apple-kpi-hero-pill">
+                    <span class="apple-svg-icon icon-timer"></span>
+                    <span>{median_text}</span>
+                </span>
+                <span class="apple-kpi-hero-pill">
+                    <span class="apple-svg-icon icon-info"></span>
+                    <span>{lainnya_text}</span>
+                </span>
+            </div>
         </div>
         """,
         unsafe_allow_html=True,
+    )
+
+
+def render_mini_kpi_card(
+    icon_name: str,
+    label: str,
+    value: str,
+    value_color: str = PRIMARY_BLUE,
+    meta: str = "",
+    progress_pct: float | None = None,
+):
+    """Kartu KPI sekunder ringkas (putih glossy) dengan sub-info atau progress bar."""
+    bottom_html = ""
+    if progress_pct is not None:
+        clamped = max(0.0, min(100.0, progress_pct))
+        bottom_html = f"""
+        <div class="apple-kpi-mini-progress-wrap">
+            <div class="apple-kpi-mini-progress-track">
+                <div class="apple-kpi-mini-progress-fill" style="width: {clamped:.1f}%;"></div>
+            </div>
+            <span class="apple-kpi-mini-meta">{meta}</span>
+        </div>
+        """
+    elif meta:
+        bottom_html = f'<div class="apple-kpi-mini-meta">{meta}</div>'
+
+    st.markdown(
+        f"""
+        <div class="apple-kpi-mini">
+            <div class="apple-kpi-mini-top">
+                <span class="apple-kpi-mini-icon">
+                    <span class="apple-svg-icon icon-{icon_name}"></span>
+                </span>
+                <span class="apple-kpi-mini-label">{label}</span>
+            </div>
+            <div class="apple-kpi-mini-value" style="color: {value_color};">{value}</div>
+            {bottom_html}
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def build_chart_title(base_title: str, filters: q.Filters | None) -> tuple[str, int]:
+    """Gabungkan judul grafik + kalimat konteks filter menjadi title lengkap rata tengah."""
+    judul_utama = f"<b style='color:{OBSIDIAN};'>{html.escape(base_title)}</b>"
+    if filters is None:
+        return f"{judul_utama} sepanjang tahun 2024", 44
+
+    # Susun frasa periode waktu
+    if filters.start_date and filters.end_date:
+        tgl_str = (
+            f"{filters.start_date.strftime('%d/%m/%Y')} – "
+            f"{filters.end_date.strftime('%d/%m/%Y')}"
+        )
+        waktu_html = f"periode <b style='color:{PRIMARY_BLUE};'>{tgl_str}</b>"
+        waktu_polos = f"periode {tgl_str}"
+    elif filters.start_date:
+        tgl_str = filters.start_date.strftime("%d/%m/%Y")
+        waktu_html = f"mulai <b style='color:{PRIMARY_BLUE};'>{tgl_str}</b>"
+        waktu_polos = f"mulai {tgl_str}"
+    elif filters.end_date:
+        tgl_str = filters.end_date.strftime("%d/%m/%Y")
+        waktu_html = f"hingga <b style='color:{PRIMARY_BLUE};'>{tgl_str}</b>"
+        waktu_polos = f"hingga {tgl_str}"
+    else:
+        waktu_html = "sepanjang tahun 2024"
+        waktu_polos = "sepanjang tahun 2024"
+
+    # Cek apakah ada filter kategori, status, atau lokasi
+    klausa_detail_html: list[str] = []
+    klausa_detail_polos: list[str] = []
+
+    if filters.request_type:
+        klausa_detail_html.append(
+            f"pengaduan <b style='color:{PRIMARY_BLUE};'>{html.escape(filters.request_type)}</b>"
+        )
+        klausa_detail_polos.append(f"pengaduan {filters.request_type}")
+
+    if filters.status_group:
+        awalan = "berstatus" if filters.request_type else "pengaduan berstatus"
+        klausa_detail_html.append(
+            f"{awalan} <b style='color:{PRIMARY_BLUE};'>{html.escape(filters.status_group)}</b>"
+        )
+        klausa_detail_polos.append(f"{awalan} {filters.status_group}")
+
+    if filters.nc_name:
+        klausa_detail_html.append(
+            f"di <b style='color:{PRIMARY_BLUE};'>{html.escape(filters.nc_name)}, LA</b>"
+        )
+        klausa_detail_polos.append(f"di {filters.nc_name}, LA")
+
+    # Jika hanya waktu (tanpa kategori/status/lokasi), sambung langsung menjadi satu kalimat utuh
+    if not klausa_detail_html:
+        return f"{judul_utama} {waktu_html}", 44
+
+    subjudul_html = f"{' '.join(klausa_detail_html)} {waktu_html}"
+    subjudul_polos = f"{' '.join(klausa_detail_polos)} {waktu_polos}"
+
+    # Jika masih ringkas, tampilkan 1 baris; jika panjang, pisahkan judul & keterangan ke 2 baris
+    if len(base_title) + len(subjudul_polos) <= 72:
+        return f"{judul_utama} — {subjudul_html}", 44
+
+    subjudul_baris_2 = subjudul_html[0].upper() + subjudul_html[1:]
+    return (
+        f"{judul_utama}<br>"
+        f"<span style='font-size:11.5px; color:{MUTED_SLATE};'>{subjudul_baris_2}</span>",
+        62,
     )
 
 
@@ -217,15 +345,16 @@ BASE_CSS = """
 <style>
 :root {
     color-scheme: light;
-    --ink: #000000;
-    --obsidian: #1D1D1F;
-    --muted: #6E6E73;
-    --line: rgba(0, 0, 0, 0.09);
-    --line-strong: rgba(0, 0, 0, 0.16);
-    --badge: linear-gradient(180deg, #2C2C2E 0%, #000000 100%);
-    --card: linear-gradient(180deg, #FFFFFF 0%, #FAFAFC 100%);
-    --shadow-sm: 0 4px 14px rgba(0, 0, 0, 0.04);
-    --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.05);
+    --primary: #0066CC;
+    --primary-deep: #004999;
+    --obsidian: #0F172A;
+    --muted: #526071;
+    --line: rgba(0, 102, 204, 0.14);
+    --line-strong: rgba(0, 102, 204, 0.28);
+    --badge: linear-gradient(180deg, #1A84FF 0%, #005BB5 100%);
+    --card: linear-gradient(180deg, #FFFFFF 0%, #F7FAFF 100%);
+    --shadow-sm: 0 4px 14px rgba(0, 82, 204, 0.06);
+    --shadow-md: 0 10px 28px rgba(0, 82, 204, 0.08);
 }
 
 html, body, .stApp {
@@ -243,10 +372,10 @@ label {
 }
 
 [data-testid="stHeader"] {
-    background: rgba(255, 255, 255, 0.86) !important;
+    background: rgba(255, 255, 255, 0.88) !important;
     backdrop-filter: blur(20px) saturate(180%);
     -webkit-backdrop-filter: blur(20px) saturate(180%);
-    border-bottom: 1px solid rgba(0, 0, 0, 0.06);
+    border-bottom: 1px solid var(--line);
 }
 
 .block-container {
@@ -282,12 +411,12 @@ hr { border-color: var(--line) !important; }
     font-weight: 600;
     letter-spacing: 0.07em;
     text-transform: uppercase;
-    color: var(--ink);
-    background: linear-gradient(180deg, #FFFFFF 0%, #F2F2F7 100%);
+    color: var(--primary);
+    background: linear-gradient(180deg, #FFFFFF 0%, #EFF6FF 100%);
     border: 1px solid var(--line-strong);
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04), inset 0 1px 0 #FFFFFF;
+    box-shadow: 0 2px 8px rgba(0, 102, 204, 0.07), inset 0 1px 0 #FFFFFF;
 }
-.apple-eyebrow .apple-svg-icon { width: 18px; height: 18px; color: var(--ink); }
+.apple-eyebrow .apple-svg-icon { width: 18px; height: 18px; color: var(--primary); }
 
 .apple-hero {
     display: flex;
@@ -303,7 +432,7 @@ hr { border-color: var(--line) !important; }
     height: 62px;
     border-radius: 18px;
     background: var(--badge);
-    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+    box-shadow: 0 10px 24px rgba(0, 102, 204, 0.26), inset 0 1px 0 rgba(255, 255, 255, 0.35);
     flex-shrink: 0;
 }
 .apple-hero-icon .apple-svg-icon { width: 32px; height: 32px; color: #FFFFFF; }
@@ -312,7 +441,9 @@ hr { border-color: var(--line) !important; }
     letter-spacing: -0.035em;
     font-size: 2.38rem;
     line-height: 1.1;
-    color: var(--ink);
+    background: linear-gradient(180deg, #004999 0%, #0066CC 100%);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
     margin: 0 0 0.28rem 0;
 }
 .apple-hero-subtitle {
@@ -323,7 +454,7 @@ hr { border-color: var(--line) !important; }
     font-size: 0.95rem;
     margin: 0;
 }
-.apple-hero-subtitle .apple-svg-icon { width: 18px; height: 18px; color: var(--ink); }
+.apple-hero-subtitle .apple-svg-icon { width: 18px; height: 18px; color: var(--primary); }
 
 /* ---------- Judul seksi, label, caption ---------- */
 .apple-section-title {
@@ -334,7 +465,10 @@ hr { border-color: var(--line) !important; }
     font-weight: 600;
     letter-spacing: -0.02em;
     color: var(--obsidian);
-    margin: 0.7rem 0 0.85rem 0;
+    margin: 1.25rem 0 0.9rem 0;
+}
+.st-key-filter_panel .apple-section-title {
+    margin-top: 0.2rem;
 }
 .apple-icon-badge {
     display: inline-flex;
@@ -344,7 +478,7 @@ hr { border-color: var(--line) !important; }
     height: 44px;
     border-radius: 13px;
     background: var(--badge);
-    box-shadow: 0 5px 12px rgba(0, 0, 0, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+    box-shadow: 0 5px 14px rgba(0, 102, 204, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.32);
     flex-shrink: 0;
 }
 .apple-icon-badge .apple-svg-icon { width: 24px; height: 24px; color: #FFFFFF; }
@@ -366,7 +500,7 @@ hr { border-color: var(--line) !important; }
     height: 30px;
     border-radius: 9px;
     background: var(--badge);
-    box-shadow: 0 3px 8px rgba(0, 0, 0, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+    box-shadow: 0 3px 8px rgba(0, 102, 204, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.28);
     flex-shrink: 0;
 }
 .apple-field-icon .apple-svg-icon { width: 17px; height: 17px; color: #FFFFFF; }
@@ -377,71 +511,202 @@ hr { border-color: var(--line) !important; }
     gap: 9px;
     color: var(--muted);
     font-size: 0.85rem;
-    margin: 0.4rem 0 0.9rem 0;
+    margin: -0.55rem 0 1.45rem 0;
 }
 .apple-caption-icon { display: inline-flex; align-items: center; flex-shrink: 0; }
-.apple-caption-icon .apple-svg-icon { width: 20px; height: 20px; color: var(--ink); }
+.apple-caption-icon .apple-svg-icon { width: 20px; height: 20px; color: var(--primary); }
 
-/* ---------- [RENCANA 1] KPI ---------- */
-.apple-kpi-card {
+/* ---------- [RENCANA 1] KPI BENTO: 1 HERO BESAR + 5 COMPACT KECIL ---------- */
+.apple-kpi-hero {
     position: relative;
     overflow: hidden;
-    background: linear-gradient(165deg, #FFFFFF 0%, #F7F7FA 100%);
-    border: 1px solid var(--line);
-    border-top: 1px solid #FFFFFF;
-    border-radius: 20px;
-    padding: 1.15rem;
-    box-shadow: var(--shadow-md), 0 2px 6px rgba(0, 0, 0, 0.03), inset 0 1px 0 #FFFFFF;
-    transition: transform 0.22s cubic-bezier(0.25, 1, 0.5, 1), box-shadow 0.22s ease, border-color 0.22s ease;
+    min-height: 248px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    background: linear-gradient(145deg, #0A74DA 0%, #004999 100%);
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    border-radius: 22px;
+    padding: 1.35rem 1.45rem;
+    color: #FFFFFF;
+    box-shadow:
+        0 16px 34px rgba(0, 102, 204, 0.24),
+        0 4px 12px rgba(0, 73, 153, 0.14),
+        inset 0 1px 0 rgba(255, 255, 255, 0.38);
+    transition: transform 0.22s cubic-bezier(0.25, 1, 0.5, 1), box-shadow 0.22s ease;
 }
-.apple-kpi-card::before {
+.apple-kpi-hero::before {
     content: "";
     position: absolute;
-    top: -45%;
-    left: -25%;
-    width: 150%;
-    height: 90%;
-    background: radial-gradient(ellipse at top, rgba(255, 255, 255, 0.92) 0%, transparent 72%);
+    top: -40%;
+    right: -20%;
+    width: 110%;
+    height: 110%;
+    background: radial-gradient(circle at top right, rgba(255, 255, 255, 0.24) 0%, transparent 65%);
     pointer-events: none;
 }
-.apple-kpi-card:hover {
+.apple-kpi-hero:hover {
     transform: translateY(-2px);
-    border-color: var(--line-strong);
-    box-shadow: 0 14px 32px rgba(0, 0, 0, 0.08), 0 3px 8px rgba(0, 0, 0, 0.04);
+    box-shadow:
+        0 20px 40px rgba(0, 102, 204, 0.30),
+        0 6px 14px rgba(0, 73, 153, 0.18),
+        inset 0 1px 0 rgba(255, 255, 255, 0.45);
 }
-.apple-kpi-top { display: flex; align-items: center; gap: 11px; margin-bottom: 0.75rem; position: relative; }
-.apple-kpi-icon {
+.apple-kpi-hero-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 1rem;
+    position: relative;
+}
+.apple-kpi-hero-icon {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 46px;
-    height: 46px;
-    border-radius: 13px;
+    width: 50px;
+    height: 50px;
+    border-radius: 15px;
+    background: rgba(255, 255, 255, 0.18);
+    border: 1px solid rgba(255, 255, 255, 0.3);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+.apple-kpi-hero-icon .apple-svg-icon { width: 26px; height: 26px; color: #FFFFFF; }
+.apple-kpi-hero-badge {
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.16);
+    border: 1px solid rgba(255, 255, 255, 0.26);
+    color: #FFFFFF;
+}
+.apple-kpi-hero-label {
+    font-size: 0.82rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: rgba(255, 255, 255, 0.86);
+    margin-bottom: 0.25rem;
+    position: relative;
+}
+.apple-kpi-hero-value {
+    font-size: 2.65rem;
+    font-weight: 700;
+    letter-spacing: -0.035em;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.08;
+    color: #FFFFFF;
+    margin-bottom: 0.35rem;
+    position: relative;
+}
+.apple-kpi-hero-sub {
+    font-size: 0.8rem;
+    color: rgba(255, 255, 255, 0.82);
+    position: relative;
+}
+.apple-kpi-hero-footer {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 0.9rem;
+    position: relative;
+}
+.apple-kpi-hero-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 10px;
+    border-radius: 10px;
+    font-size: 0.74rem;
+    font-weight: 600;
+    background: rgba(255, 255, 255, 0.15);
+    border: 1px solid rgba(255, 255, 255, 0.24);
+    color: #FFFFFF;
+}
+.apple-kpi-hero-pill .apple-svg-icon { width: 14px; height: 14px; color: #FFFFFF; }
+
+/* Kartu KPI Kecil (Sekunder) */
+.apple-kpi-mini {
+    position: relative;
+    overflow: hidden;
+    min-height: 116px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    background: linear-gradient(165deg, #FFFFFF 0%, #F4F8FD 100%);
+    border: 1px solid var(--line);
+    border-top: 1px solid #FFFFFF;
+    border-radius: 18px;
+    padding: 0.88rem 1rem;
+    margin-bottom: 0.65rem;
+    box-shadow: var(--shadow-sm), inset 0 1px 0 #FFFFFF;
+    transition: transform 0.2s cubic-bezier(0.25, 1, 0.5, 1), box-shadow 0.2s ease, border-color 0.2s ease;
+}
+.apple-kpi-mini:hover {
+    transform: translateY(-2px);
+    border-color: var(--line-strong);
+    box-shadow: 0 10px 22px rgba(0, 102, 204, 0.11);
+}
+.apple-kpi-mini-top {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    margin-bottom: 0.45rem;
+}
+.apple-kpi-mini-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
     background: var(--badge);
-    box-shadow: 0 5px 12px rgba(0, 0, 0, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.26);
+    box-shadow: 0 4px 10px rgba(0, 102, 204, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.28);
     flex-shrink: 0;
 }
-.apple-kpi-icon .apple-svg-icon { width: 24px; height: 24px; color: #FFFFFF; }
-.apple-kpi-label {
-    font-size: 0.76rem;
+.apple-kpi-mini-icon .apple-svg-icon { width: 18px; height: 18px; color: #FFFFFF; }
+.apple-kpi-mini-label {
+    font-size: 0.72rem;
     font-weight: 600;
     text-transform: uppercase;
     letter-spacing: 0.04em;
     color: var(--muted);
-    line-height: 1.25;
+    line-height: 1.2;
 }
-.apple-kpi-value {
-    position: relative;
-    font-size: 1.68rem;
+.apple-kpi-mini-value {
+    font-size: 1.42rem;
     font-weight: 700;
-    letter-spacing: -0.03em;
+    letter-spacing: -0.025em;
     font-variant-numeric: tabular-nums;
     line-height: 1.15;
+}
+.apple-kpi-mini-meta {
+    font-size: 0.72rem;
+    font-weight: 500;
+    color: var(--muted);
+    margin-top: 0.28rem;
+}
+.apple-kpi-mini-progress-wrap {
+    margin-top: 0.35rem;
+}
+.apple-kpi-mini-progress-track {
+    width: 100%;
+    height: 5px;
+    border-radius: 999px;
+    background: #DBEAFE;
+    overflow: hidden;
+    margin-bottom: 3px;
+}
+.apple-kpi-mini-progress-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #0066CC 0%, #16A34A 100%);
 }
 
 /* ---------- [RENCANA 2] Filter ---------- */
 .st-key-filter_panel {
-    background: linear-gradient(180deg, #FFFFFF 0%, #F9F9FB 100%);
+    background: linear-gradient(180deg, #FFFFFF 0%, #F5F9FF 100%);
     border: 1px solid var(--line);
     border-radius: 22px;
     padding: 1.2rem 1.45rem 1.4rem 1.45rem;
@@ -449,19 +714,77 @@ hr { border-color: var(--line) !important; }
     box-shadow: var(--shadow-sm);
 }
 
-/* Kotak select & input: putih, border abu tipis, fokus hitam */
+/* Tombol Hapus Filter (Apple Blue & White glossy) */
+.st-key-btn_reset_filter {
+    margin-top: 0.2rem;
+}
+.st-key-btn_reset_filter button {
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    gap: 8px !important;
+    min-height: 42px !important;
+    border-radius: 12px !important;
+    padding: 0.48rem 1rem !important;
+    font-size: 0.86rem !important;
+    font-weight: 600 !important;
+    color: var(--primary) !important;
+    background: linear-gradient(180deg, #FFFFFF 0%, #EFF6FF 100%) !important;
+    border: 1px solid var(--line-strong) !important;
+    box-shadow: 0 3px 10px rgba(0, 102, 204, 0.08), inset 0 1px 0 #FFFFFF !important;
+    transition: all 0.2s cubic-bezier(0.25, 1, 0.5, 1) !important;
+}
+.st-key-btn_reset_filter button::before {
+    content: "";
+    display: inline-block;
+    width: 16px;
+    height: 16px;
+    background-color: currentColor;
+    -webkit-mask-size: contain;
+    mask-size: contain;
+    -webkit-mask-repeat: no-repeat;
+    mask-repeat: no-repeat;
+    -webkit-mask-position: center;
+    mask-position: center;
+    flex-shrink: 0;
+}
+.st-key-btn_reset_filter button p {
+    color: inherit !important;
+    font-weight: 600 !important;
+    font-size: 0.86rem !important;
+    margin: 0 !important;
+}
+.st-key-btn_reset_filter button:hover:not(:disabled) {
+    background: linear-gradient(180deg, #EFF6FF 0%, #DBEAFE 100%) !important;
+    border-color: var(--primary) !important;
+    color: var(--primary-deep) !important;
+    transform: translateY(-1px);
+    box-shadow: 0 6px 16px rgba(0, 102, 204, 0.14), inset 0 1px 0 #FFFFFF !important;
+}
+.st-key-btn_reset_filter button:active:not(:disabled) {
+    transform: translateY(0);
+}
+.st-key-btn_reset_filter button:disabled {
+    opacity: 0.45 !important;
+    cursor: not-allowed !important;
+    color: var(--muted) !important;
+    border-color: var(--line) !important;
+    box-shadow: none !important;
+}
+
+/* Kotak select & input: putih, border lembut, fokus biru */
 [data-baseweb="select"] > div,
 [data-baseweb="input"] > div {
     background: #FFFFFF !important;
     color: var(--obsidian) !important;
-    border: 1px solid #D2D2D7 !important;
+    border: 1px solid #CBD5E1 !important;
     border-radius: 12px !important;
     transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
 [data-baseweb="select"]:focus-within > div,
 [data-baseweb="input"]:focus-within > div {
-    border-color: var(--ink) !important;
-    box-shadow: 0 0 0 3px rgba(0, 0, 0, 0.08) !important;
+    border-color: var(--primary) !important;
+    box-shadow: 0 0 0 3px rgba(0, 102, 204, 0.14) !important;
 }
 [data-baseweb="select"] input,
 [data-baseweb="input"] input,
@@ -475,17 +798,17 @@ hr { border-color: var(--line) !important; }
 }
 [data-baseweb="select"] * { color: var(--obsidian); }
 [data-testid="stDateInput"] input::placeholder {
-    color: #8E8E93 !important;
-    -webkit-text-fill-color: #8E8E93 !important;
+    color: #94A3B8 !important;
+    -webkit-text-fill-color: #94A3B8 !important;
 }
 
-/* ---------- Popover: kalender & dropdown, murni hitam-putih ---------- */
+/* ---------- Popover: kalender & dropdown, biru & putih bersih (tanpa oranye) ---------- */
 [data-baseweb="popover"],
 [data-baseweb="popover"] > div {
     background: #FFFFFF !important;
     border: 1px solid var(--line-strong) !important;
     border-radius: 18px !important;
-    box-shadow: 0 20px 44px rgba(0, 0, 0, 0.14) !important;
+    box-shadow: 0 20px 44px rgba(0, 82, 204, 0.14) !important;
     overflow: hidden !important;
 }
 [data-baseweb="calendar"] { padding: 12px !important; background: #FFFFFF !important; }
@@ -501,16 +824,16 @@ hr { border-color: var(--line) !important; }
     border-color: transparent !important;
 }
 [data-baseweb="calendar"] button {
-    background: #F5F5F7 !important;
+    background: #EFF6FF !important;
     border: 1px solid var(--line) !important;
     border-radius: 10px !important;
-    color: var(--ink) !important;
+    color: var(--primary) !important;
     font-weight: 600 !important;
     padding: 4px 10px !important;
 }
-[data-baseweb="calendar"] button:hover { background: var(--mist, #F2F2F7) !important; }
+[data-baseweb="calendar"] button:hover { background: #DBEAFE !important; }
 [data-baseweb="calendar"] [role="columnheader"] {
-    color: #8E8E93 !important;
+    color: #64748B !important;
     font-weight: 600 !important;
     font-size: 0.78rem !important;
 }
@@ -521,14 +844,14 @@ hr { border-color: var(--line) !important; }
 }
 [data-baseweb="calendar"] [role="gridcell"]:hover,
 [data-baseweb="calendar"] [role="gridcell"]:hover > div {
-    background-color: #F2F2F7 !important;
-    color: var(--ink) !important;
+    background-color: #EFF6FF !important;
+    color: var(--primary) !important;
     border-radius: 999px !important;
 }
 [data-baseweb="calendar"] [aria-selected="true"],
 [data-baseweb="calendar"] [aria-selected="true"] > div,
 [data-baseweb="calendar"] [aria-selected="true"] * {
-    background-color: var(--ink) !important;
+    background-color: var(--primary) !important;
     color: #FFFFFF !important;
     font-weight: 700 !important;
     border-radius: 999px !important;
@@ -542,35 +865,39 @@ hr { border-color: var(--line) !important; }
 }
 [data-baseweb="popover"] [role="option"]:hover,
 [data-baseweb="popover"] li:hover {
-    background-color: #F2F2F7 !important;
+    background-color: #EFF6FF !important;
+    color: var(--primary) !important;
     border-radius: 8px;
 }
 [data-baseweb="popover"] [aria-selected="true"] {
-    background-color: var(--ink) !important;
+    background-color: var(--primary) !important;
     color: #FFFFFF !important;
     border-radius: 8px;
 }
 
-/* Radio & checkbox: aktif = hitam, titik/centang putih */
+/* Radio & checkbox: aktif = biru primer, titik/centang putih */
 label[data-baseweb="checkbox"]:has(input:checked) > span:first-child,
 label[data-baseweb="radio"]:has(input:checked) > div:first-child {
-    background-color: var(--ink) !important;
-    border-color: var(--ink) !important;
+    background-color: var(--primary) !important;
+    border-color: var(--primary) !important;
 }
 label[data-baseweb="radio"]:has(input:checked) > div:first-child > div {
     background-color: #FFFFFF !important;
 }
-label[data-baseweb="radio"] > div:first-child { border-color: #8E8E93 !important; }
+label[data-baseweb="radio"] > div:first-child { border-color: #94A3B8 !important; }
 
-/* ---------- Tab: pill apung ---------- */
+/* ---------- Tab: pill apung (rata tengah) ---------- */
 .stTabs [data-baseweb="tab-list"] {
     gap: 8px;
-    background: #F5F5F7;
+    background: #F1F6FC;
     padding: 6px;
     border-radius: 999px;
     border: 1px solid var(--line);
     width: fit-content;
-    margin-bottom: 1.2rem;
+    max-width: 100%;
+    margin: 0 auto 1.35rem auto !important;
+    justify-content: center;
+    align-self: center;
 }
 .stTabs [data-baseweb="tab-highlight"],
 .stTabs [data-baseweb="tab-border"] { display: none !important; }
@@ -602,16 +929,15 @@ label[data-baseweb="radio"] > div:first-child { border-color: #8E8E93 !important
 }
 .stTabs [data-baseweb="tab"] p { color: inherit !important; font-weight: 500; font-size: 0.93rem; }
 
-/* Hover hanya untuk tab tidak aktif (mencegah hitam-di-atas-hitam) */
 .stTabs [data-baseweb="tab"]:not([aria-selected="true"]):hover {
-    color: var(--ink) !important;
-    background: rgba(0, 0, 0, 0.04) !important;
+    color: var(--primary) !important;
+    background: rgba(0, 102, 204, 0.07) !important;
 }
 .stTabs [aria-selected="true"],
 .stTabs [aria-selected="true"]:hover {
     background: var(--badge) !important;
     color: #FFFFFF !important;
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.22) !important;
+    box-shadow: 0 4px 14px rgba(0, 102, 204, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.3) !important;
 }
 .stTabs [aria-selected="true"] p,
 .stTabs [aria-selected="true"]:hover p { color: #FFFFFF !important; font-weight: 600 !important; }
@@ -622,8 +948,8 @@ label[data-baseweb="radio"] > div:first-child { border-color: #8E8E93 !important
     border: 1px solid var(--line);
     border-radius: 20px;
     padding: 14px 16px 8px 16px;
-    box-shadow: var(--shadow-md), 0 1px 3px rgba(0, 0, 0, 0.03);
-    margin-bottom: 0.45rem;
+    box-shadow: var(--shadow-md), 0 1px 3px rgba(0, 102, 204, 0.04);
+    margin-bottom: 1.4rem;
 }
 [data-testid="stDataFrame"] {
     background: #FFFFFF;
@@ -631,6 +957,7 @@ label[data-baseweb="radio"] > div:first-child { border-color: #8E8E93 !important
     border-radius: 16px;
     overflow: hidden;
     box-shadow: var(--shadow-sm);
+    margin-bottom: 1.25rem;
 }
 [data-testid="stExpander"] {
     background: var(--card) !important;
@@ -651,7 +978,7 @@ label[data-baseweb="radio"] > div:first-child { border-color: #8E8E93 !important
     display: inline-block;
     width: 22px;
     height: 22px;
-    background-color: var(--ink);
+    background-color: var(--primary);
     -webkit-mask-size: contain;
     mask-size: contain;
     -webkit-mask-repeat: no-repeat;
@@ -661,9 +988,9 @@ label[data-baseweb="radio"] > div:first-child { border-color: #8E8E93 !important
     flex-shrink: 0;
 }
 
-/* Alert info/warning/error: putih bersih, aksen hitam */
+/* Alert info/warning/error: putih bersih, aksen biru */
 [data-testid="stAlert"] {
-    background: #F5F5F7 !important;
+    background: #F4F8FD !important;
     border: 1px solid var(--line) !important;
     border-radius: 14px !important;
     color: var(--obsidian) !important;
@@ -677,7 +1004,7 @@ label[data-baseweb="radio"] > div:first-child { border-color: #8E8E93 !important
     color: var(--muted);
     font-size: 0.86rem;
 }
-.apple-footer .apple-svg-icon { width: 22px; height: 22px; color: var(--ink); }
+.apple-footer .apple-svg-icon { width: 22px; height: 22px; color: var(--primary); }
 
 /*ICONS*/
 </style>
@@ -706,10 +1033,18 @@ def opsi(nama: str):
     return getattr(q, nama)(get_con())
 
 
-def rapikan(fig, tinggi: int = 340, x=None, y=None, legend=None):
-    """Gaya grafik seragam hitam-putih. x / y = judul sumbu, legend = judul legend."""
-    hitam = OBSIDIAN
-    abu = "#6E6E73"
+def rapikan(
+    fig,
+    tinggi: int = 340,
+    x=None,
+    y=None,
+    legend=None,
+    judul_grafik: str = "",
+):
+    """Gaya grafik seragam biru-putih + title lengkap rata tengah di atas grafik."""
+    teks_utama = OBSIDIAN
+    abu = MUTED_SLATE
+    teks_title, margin_atas = build_chart_title(judul_grafik, ACTIVE_FILTERS)
 
     def judul(teks):
         return dict(text=teks, font=dict(color=abu, size=12))
@@ -717,22 +1052,34 @@ def rapikan(fig, tinggi: int = 340, x=None, y=None, legend=None):
     fig.update_layout(
         template="plotly_white",
         height=tinggi,
-        margin=dict(l=4, r=4, t=12, b=4),
+        title=dict(
+            text=teks_title,
+            x=0.5,
+            xanchor="center",
+            y=0.97,
+            yanchor="top",
+            font=dict(
+                family='-apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif',
+                size=13,
+                color=abu,
+            ),
+        ),
+        margin=dict(l=4, r=4, t=margin_atas, b=4),
         legend=dict(
             orientation="h",
             y=-0.3 if x else -0.22,
             title=judul(legend),
-            font=dict(color=hitam, size=12),
+            font=dict(color=teks_utama, size=12),
             bgcolor="rgba(0,0,0,0)",
         ),
         font=dict(
             family='-apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif',
-            color=hitam,
+            color=teks_utama,
         ),
         hoverlabel=dict(
             font=dict(color="#FFFFFF", size=12),
-            bgcolor=OBSIDIAN,
-            bordercolor=INK,
+            bgcolor=DEEP_BLUE,
+            bordercolor=PRIMARY_BLUE,
         ),
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
@@ -742,30 +1089,47 @@ def rapikan(fig, tinggi: int = 340, x=None, y=None, legend=None):
         title=judul(x),
         automargin=True,
         tickfont=dict(color=abu, size=11),
-        linecolor="#D2D2D7",
-        tickcolor="#D2D2D7",
+        linecolor=BORDER_GRAY,
+        tickcolor=BORDER_GRAY,
     )
     fig.update_yaxes(
-        gridcolor=MIST,
-        zerolinecolor=LIGHT_GRAY,
+        gridcolor=MIST_BLUE,
+        zerolinecolor=PALE_BLUE,
         title=judul(y),
         automargin=True,
         tickfont=dict(color=abu, size=11),
-        linecolor="#D2D2D7",
-        tickcolor="#D2D2D7",
+        linecolor=BORDER_GRAY,
+        tickcolor=BORDER_GRAY,
     )
     fig.update_coloraxes(
-        colorbar=dict(tickfont=dict(color=hitam), title=dict(font=dict(color=hitam)))
+        colorbar=dict(
+            tickfont=dict(color=teks_utama), title=dict(font=dict(color=teks_utama))
+        )
     )
     return fig
 
 
-def tampil(df, buat_fig, tinggi: int = 340, x=None, y=None, legend=None):
+def tampil(
+    df,
+    buat_fig,
+    tinggi: int = 340,
+    x=None,
+    y=None,
+    legend=None,
+    judul: str = "",
+):
     """Gambar chart dari Polars DataFrame; tampilkan info bila kosong."""
     if df.is_empty():
         st.info("Tidak ada data untuk kombinasi filter ini.")
         return
-    fig = rapikan(buat_fig(df.to_pandas()), tinggi, x=x, y=y, legend=legend)
+    fig = rapikan(
+        buat_fig(df.to_pandas()),
+        tinggi,
+        x=x,
+        y=y,
+        legend=legend,
+        judul_grafik=judul,
+    )
     st.plotly_chart(fig, width="stretch", theme=None)
 
 
@@ -819,15 +1183,51 @@ PRESET_PERIODE = [
     "Pilih Tanggal Manual",
 ]
 
+st.session_state.setdefault("filter_waktu", PRESET_PERIODE[0])
+st.session_state.setdefault("filter_kategori", "Semua")
+st.session_state.setdefault("filter_wilayah", "Semua")
+st.session_state.setdefault("filter_status", "Semua")
+st.session_state.setdefault("filter_mulai", tmin)
+st.session_state.setdefault("filter_akhir", tmax)
+
+
+def reset_filters():
+    """Kembalikan seluruh pilihan filter ke nilai awal."""
+    st.session_state["filter_waktu"] = PRESET_PERIODE[0]
+    st.session_state["filter_kategori"] = "Semua"
+    st.session_state["filter_wilayah"] = "Semua"
+    st.session_state["filter_status"] = "Semua"
+    st.session_state["filter_mulai"] = tmin
+    st.session_state["filter_akhir"] = tmax
+
+
+is_filtered = (
+    st.session_state["filter_waktu"] != PRESET_PERIODE[0]
+    or st.session_state["filter_kategori"] != "Semua"
+    or st.session_state["filter_wilayah"] != "Semua"
+    or st.session_state["filter_status"] != "Semua"
+)
+
 with st.container(key="filter_panel"):
-    section_header("sliders", "Filter Data")
+    hdr_left, hdr_right = st.columns([4.2, 1])
+    with hdr_left:
+        section_header("sliders", "Filter Data")
+    with hdr_right:
+        st.button(
+            "Hapus Filter",
+            key="btn_reset_filter",
+            on_click=reset_filters,
+            disabled=not is_filtered,
+            use_container_width=True,
+        )
+
     fc1, fc2, fc3, fc4 = st.columns([1.2, 1, 1, 1])
     with fc1:
         field_label("calendar", "Periode Waktu")
         mode_waktu = st.selectbox(
             "Periode Waktu",
             PRESET_PERIODE,
-            index=0,
+            key="filter_waktu",
             label_visibility="collapsed",
         )
     with fc2:
@@ -835,6 +1235,7 @@ with st.container(key="filter_panel"):
         kategori = st.selectbox(
             "Kategori",
             ["Semua"] + opsi("query_opsi_kategori")["kategori"].to_list(),
+            key="filter_kategori",
             label_visibility="collapsed",
         )
     with fc3:
@@ -842,6 +1243,7 @@ with st.container(key="filter_panel"):
         wilayah = st.selectbox(
             "Wilayah (Neighborhood Council)",
             ["Semua"] + opsi("query_opsi_wilayah")["wilayah"].to_list(),
+            key="filter_wilayah",
             label_visibility="collapsed",
         )
     with fc4:
@@ -849,6 +1251,7 @@ with st.container(key="filter_panel"):
         status = st.selectbox(
             "Status",
             ["Semua"] + opsi("query_opsi_status")["status_group"].to_list(),
+            key="filter_status",
             label_visibility="collapsed",
         )
 
@@ -858,20 +1261,22 @@ with st.container(key="filter_panel"):
             field_label("calendar", "Dari Tanggal")
             mulai = st.date_input(
                 "Dari Tanggal",
-                value=tmin,
                 min_value=tmin,
                 max_value=tmax,
                 format="DD/MM/YYYY",
+                key="filter_mulai",
                 label_visibility="collapsed",
             )
+        if st.session_state["filter_akhir"] < mulai:
+            st.session_state["filter_akhir"] = mulai
         with dc2:
             field_label("calendar", "Sampai Tanggal")
             akhir = st.date_input(
                 "Sampai Tanggal",
-                value=tmax,
                 min_value=mulai,
                 max_value=tmax,
                 format="DD/MM/YYYY",
+                key="filter_akhir",
                 label_visibility="collapsed",
             )
     elif mode_waktu == "Kuartal 1 (Jan – Mar 2024)":
@@ -892,55 +1297,86 @@ f = q.Filters(
     nc_name=None if wilayah == "Semua" else wilayah,
     status_group=None if status == "Semua" else status,
 )
+ACTIVE_FILTERS = f
 
 # ---------------------------------------------------------------------------
-# [RENCANA 1] Isi KPI memakai filter di atas
+# [RENCANA 1] Isi KPI (1 Hero Card Besar + 5 Compact Card Kecil)
 # ---------------------------------------------------------------------------
 k = run("query_kpi", f).row(0, named=True)
 rate = k["completion_rate_pct"]
 median = k["median_hari"]
-with kpi_slot:
-    c1, c2, c3, c4, c5, c6 = st.columns(6)
-    with c1:
-        render_kpi_card(
-            "layers", "Total Laporan", f"{k['total_laporan']:,}", KPI_VALUE_COLORS["total"]
-        )
-    with c2:
-        render_kpi_card(
-            "check-circle", "Laporan Selesai", f"{k['laporan_selesai']:,}",
-            KPI_VALUE_COLORS["selesai"],
-        )
-    with c3:
-        render_kpi_card(
-            "clock", "Laporan Terbuka", f"{k['laporan_terbuka']:,}",
-            KPI_VALUE_COLORS["terbuka"],
-        )
-    with c4:
-        render_kpi_card(
-            "x-circle", "Dibatalkan", f"{k['laporan_dibatalkan']:,}",
-            KPI_VALUE_COLORS["batal"],
-        )
-    with c5:
-        render_kpi_card(
-            "arrow-up-right", "Dialihkan", f"{k['laporan_dialihkan']:,}",
-            KPI_VALUE_COLORS["alih"],
-        )
-    with c6:
-        render_kpi_card(
-            "gauge",
-            "Completion Rate",
-            f"{rate:.1f}%" if rate is not None else "-",
-            KPI_VALUE_COLORS["rate"],
-        )
-    icon_caption(
-        "info",
-        f"Dibatalkan = Cancelled, Dialihkan = Referred Out. Status lain: "
-        f"{k['laporan_lainnya']:,}. "
-        f"Completion rate = selesai / (selesai + terbuka). "
-        + (f"Median waktu penyelesaian {median:.1f} hari." if median is not None else ""),
-    )
+total_lap = k["total_laporan"]
+total_denom = max(total_lap, 1)
 
-if not k["total_laporan"]:
+pct_selesai = (k["laporan_selesai"] / total_denom) * 100
+pct_terbuka = (k["laporan_terbuka"] / total_denom) * 100
+pct_batal = (k["laporan_dibatalkan"] / total_denom) * 100
+pct_alih = (k["laporan_dialihkan"] / total_denom) * 100
+
+with kpi_slot:
+    col_hero, col_grid = st.columns([1.25, 2.35], gap="medium")
+
+    with col_hero:
+        render_hero_kpi_card(
+            icon_name="layers",
+            label="Total Laporan",
+            value=f"{total_lap:,}",
+            subtitle="Akumulasi pengaduan publik sesuai filter aktif",
+            median_text=(
+                f"Median selesai: {median:.1f} hari"
+                if median is not None
+                else "Median selesai: -"
+            ),
+            lainnya_text=f"Status lain: {k['laporan_lainnya']:,}",
+        )
+
+    with col_grid:
+        r1_c1, r1_c2, r1_c3 = st.columns(3, gap="small")
+        with r1_c1:
+            render_mini_kpi_card(
+                icon_name="check-circle",
+                label="Laporan Selesai",
+                value=f"{k['laporan_selesai']:,}",
+                value_color=KPI_VALUE_COLORS["selesai"],
+                meta=f"Closed • {pct_selesai:.1f}% dari total",
+            )
+        with r1_c2:
+            render_mini_kpi_card(
+                icon_name="clock",
+                label="Laporan Terbuka",
+                value=f"{k['laporan_terbuka']:,}",
+                value_color=KPI_VALUE_COLORS["terbuka"],
+                meta=f"Open • {pct_terbuka:.1f}% dari total",
+            )
+        with r1_c3:
+            render_mini_kpi_card(
+                icon_name="gauge",
+                label="Completion Rate",
+                value=f"{rate:.1f}%" if rate is not None else "-",
+                value_color=KPI_VALUE_COLORS["rate"],
+                meta="Selesai / (Selesai + Terbuka)",
+                progress_pct=float(rate) if rate is not None else 0.0,
+            )
+
+        r2_c1, r2_c2 = st.columns(2, gap="small")
+        with r2_c1:
+            render_mini_kpi_card(
+                icon_name="x-circle",
+                label="Dibatalkan",
+                value=f"{k['laporan_dibatalkan']:,}",
+                value_color=KPI_VALUE_COLORS["batal"],
+                meta=f"Cancelled • {pct_batal:.1f}% dari total",
+            )
+        with r2_c2:
+            render_mini_kpi_card(
+                icon_name="arrow-up-right",
+                label="Dialihkan",
+                value=f"{k['laporan_dialihkan']:,}",
+                value_color=KPI_VALUE_COLORS["alih"],
+                meta=f"Referred Out • {pct_alih:.1f}% dari total",
+            )
+
+if not total_lap:
     st.warning("Tidak ada data untuk kombinasi filter ini.")
     st.stop()
 
@@ -960,13 +1396,13 @@ with tab1:
             x="bulan",
             y="total_laporan",
             markers=True,
-            color_discrete_sequence=[INK],
+            color_discrete_sequence=[PRIMARY_BLUE],
         )
         fig.update_traces(
-            line=dict(width=2.6, color=INK),
-            marker=dict(size=7, color=INK, line=dict(width=1.8, color="#FFFFFF")),
+            line=dict(width=2.6, color=PRIMARY_BLUE),
+            marker=dict(size=7, color=PRIMARY_BLUE, line=dict(width=1.8, color="#FFFFFF")),
             fill="tozeroy",
-            fillcolor="rgba(0, 0, 0, 0.04)",
+            fillcolor="rgba(0, 102, 204, 0.08)",
         )
         return fig
 
@@ -976,14 +1412,15 @@ with tab1:
         tinggi=360,
         x="Bulan",
         y="Jumlah laporan",
+        judul="Tren laporan per bulan",
     )
 
     section_header("bar-chart", "Laporan masuk vs selesai")
 
     def fig_masuk_selesai(d):
         fig = go.Figure()
-        fig.add_bar(x=d["bulan"], y=d["masuk"], name="Masuk", marker_color=INK)
-        fig.add_bar(x=d["bulan"], y=d["selesai"], name="Selesai", marker_color=SLATE_GRAY)
+        fig.add_bar(x=d["bulan"], y=d["masuk"], name="Masuk", marker_color=DEEP_BLUE)
+        fig.add_bar(x=d["bulan"], y=d["selesai"], name="Selesai", marker_color=SOFT_BLUE)
         fig.update_layout(barmode="group", bargap=0.22)
         return fig
 
@@ -993,6 +1430,7 @@ with tab1:
         tinggi=360,
         x="Bulan",
         y="Jumlah laporan",
+        judul="Perbandingan laporan masuk vs selesai",
     )
     icon_caption(
         "info", "Selesai = laporan Closed dalam filter, menurut bulan ClosedDate."
@@ -1007,21 +1445,21 @@ with tab1:
             y=d["total_laporan"],
             mode="lines",
             name="Harian",
-            line=dict(color=SILVER_GRAY, width=1),
+            line=dict(color=ICE_BLUE, width=1),
         )
         fig.add_scatter(
             x=d["tanggal"],
             y=d["ma_7"],
             mode="lines",
             name="MA 7 hari",
-            line=dict(color=STEEL, width=2.2),
+            line=dict(color=SKY_BLUE, width=2.2),
         )
         fig.add_scatter(
             x=d["tanggal"],
             y=d["ma_30"],
             mode="lines",
             name="MA 30 hari",
-            line=dict(color=INK, width=2.8),
+            line=dict(color=DEEP_BLUE, width=2.8),
         )
         fig.update_layout(hovermode="x unified")
         return fig
@@ -1032,15 +1470,19 @@ with tab1:
         tinggi=360,
         x="Tanggal",
         y="Jumlah laporan per hari",
+        judul="Tren harian dan moving average",
     )
 
     section_header("calendar", "Pola per hari")
     tampil(
         run("query_pola_hari", f),
-        lambda d: px.bar(d, x="hari", y="total_laporan", color_discrete_sequence=[INK]),
+        lambda d: px.bar(
+            d, x="hari", y="total_laporan", color_discrete_sequence=[PRIMARY_BLUE]
+        ),
         tinggi=360,
         x="Hari",
         y="Jumlah laporan",
+        judul="Pola jumlah laporan per hari",
     )
 
 # ---------------------------------------------------------------------------
@@ -1055,11 +1497,12 @@ with tab2:
             x="total_laporan",
             y="nama_jalan",
             orientation="h",
-            color_discrete_sequence=[INK],
+            color_discrete_sequence=[PRIMARY_BLUE],
         ),
         tinggi=380,
         x="Jumlah laporan",
         y="Nama jalan",
+        judul="10 jalan dengan laporan terbanyak",
     )
 
     section_header("pie-chart", "Distribusi kategori")
@@ -1071,7 +1514,7 @@ with tab2:
             values="total_laporan",
             hole=0.58,
             color_discrete_sequence=MONOCHROME,
-            color_discrete_map={"Others": LIGHT_GRAY},
+            color_discrete_map={"Others": PALE_BLUE},
         )
         fig.update_traces(marker=dict(line=dict(color="#FFFFFF", width=2)))
         return fig
@@ -1081,6 +1524,7 @@ with tab2:
         fig_donut,
         tinggi=380,
         legend="Kategori",
+        judul="Distribusi kategori pengaduan",
     )
 
     section_header("stacked-bar", "Kategori berdasarkan status")
@@ -1104,6 +1548,7 @@ with tab2:
         x="Jumlah laporan",
         y="Kategori",
         legend="Status",
+        judul="Distribusi kategori berdasarkan status",
     )
 
     section_header("grid", "Kategori pengaduan pada 10 jalan teratas")
@@ -1114,7 +1559,7 @@ with tab2:
             path=["nama_jalan", "kategori"],
             values="total_laporan",
             color="total_laporan",
-            color_continuous_scale=[LIGHT_GRAY, STEEL, INK],
+            color_continuous_scale=[PALE_BLUE, SKY_BLUE, DEEP_BLUE],
         )
         fig.update_traces(
             marker=dict(line=dict(width=1.5, color="#FFFFFF")),
@@ -1123,7 +1568,12 @@ with tab2:
         fig.update_coloraxes(showscale=False)
         return fig
 
-    tampil(run("query_kategori_per_jalan", f), fig_treemap, tinggi=420)
+    tampil(
+        run("query_kategori_per_jalan", f),
+        fig_treemap,
+        tinggi=420,
+        judul="Komposisi kategori pada 10 jalan teratas",
+    )
 
     section_header("timer", "Waktu penyelesaian")
     field_label("filter", "Kelompokkan durasi berdasarkan:")
@@ -1136,9 +1586,11 @@ with tab2:
     if dimensi == "Kategori":
         df_durasi = run("query_durasi_per_kategori", f).head(15)
         sumbu = "kategori"
+        judul_durasi = "Rata-rata waktu penyelesaian per kategori"
     else:
         df_durasi = run("query_durasi_per_owner", f)
         sumbu = "departemen"
+        judul_durasi = "Rata-rata waktu penyelesaian per departemen"
     tampil(
         df_durasi,
         lambda d: px.bar(
@@ -1146,12 +1598,13 @@ with tab2:
             x="rata_rata_hari",
             y=sumbu,
             orientation="h",
-            color_discrete_sequence=[INK],
+            color_discrete_sequence=[PRIMARY_BLUE],
             hover_data=["median_hari", "n_selesai"],
         ),
         tinggi=400,
         x="Rata-rata waktu penyelesaian (hari)",
         y=dimensi,
+        judul=judul_durasi,
     )
     icon_caption(
         "info", "Rata-rata hari dari dibuat hingga ditutup, hanya laporan Closed."
@@ -1208,12 +1661,13 @@ with tab3:
                     lat=t["lat"],
                     lon=t["lon"],
                     mode="markers",
-                    marker=dict(size=9, color=INK),
+                    marker=dict(size=9, color=PRIMARY_BLUE),
                     text=hover,
                     hoverinfo="text",
                     showlegend=False,
                 )
             )
+            judul_peta = "Peta persebaran titik pengaduan"
         else:
             for nama, grup in t.groupby("status_group"):
                 fig.add_trace(
@@ -1230,11 +1684,17 @@ with tab3:
                         name=nama,
                     )
                 )
+            judul_peta = "Peta persebaran titik pengaduan per status"
         fig.update_layout(
             map=dict(style=PETA["map_style"], center=PETA["center"], zoom=PETA["zoom"])
         )
         st.plotly_chart(
-            rapikan(fig, 520, legend="Status" if mode == "Titik per status" else None),
+            rapikan(
+                fig,
+                520,
+                legend="Status" if mode == "Titik per status" else None,
+                judul_grafik=judul_peta,
+            ),
             width="stretch",
             theme=None,
         )
@@ -1253,12 +1713,13 @@ with tab3:
             x="total_laporan",
             y="wilayah",
             orientation="h",
-            color_discrete_sequence=[INK],
+            color_discrete_sequence=[PRIMARY_BLUE],
             hover_data=["completion_rate_pct"],
         ),
         tinggi=420,
         x="Jumlah laporan",
         y="Wilayah (Neighborhood Council)",
+        judul="15 wilayah dengan laporan terbanyak",
     )
 
     section_header("target", "Titik dengan konsentrasi tertinggi")
@@ -1299,3 +1760,8 @@ with tab4:
     icon_caption("info", f"{total:,} baris, halaman {int(hal):,} dari {maks:,}.")
 
 st.divider()
+st.markdown(
+    '<div class="apple-footer"><span class="apple-svg-icon icon-database"></span>'
+    "<span>Sumber data: LA 311 Service Requests 2024 (Hugging Face, GPL-3.0).</span></div>",
+    unsafe_allow_html=True,
+)
