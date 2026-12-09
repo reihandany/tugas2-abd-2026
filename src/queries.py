@@ -8,8 +8,17 @@ Alur:
 Tidak ada file hasil cleaning yang ditulis: file mentah dibaca langsung
 oleh DuckDB (kolom yang tidak dipakai tidak ikut dibaca dari disk).
 
-Semua fungsi query_* menerima `filters` (opsional) sehingga filter sidebar
+Semua fungsi query_* menerima `filters` (opsional) sehingga filter dashboard
 (tanggal, kategori, wilayah, status) otomatis berlaku di semua grafik.
+
+PEMETAAN KE PROPOSAL (Bagian 5 - Rencana Tampilan Dashboard):
+    [RENCANA 1] Header & Key Metrics KPI
+    [RENCANA 2] Filter Interaktif (Sidebar)
+    [RENCANA 3] Tab 1 - Tren Temporal
+    [RENCANA 4] Tab 2 - Analisis Distribusi & Anomali
+    [RENCANA 5] Tab 3 - Peta Wilayah / Spasial
+    [RENCANA 6] Tab 4 - Tabel Data Detail
+    [PENDUKUNG] Bukan tampilan dashboard (dokumentasi / optimasi)
 """
 
 from __future__ import annotations
@@ -73,6 +82,8 @@ def _sql_cleaning(sumber: str) -> str:
             DATE_TRUNC('month', CAST(CreatedDate AS TIMESTAMP)) AS created_month,
             COALESCE(RequestType, 'Unknown')                   AS RequestType,
             COALESCE(Status, 'Unknown')                        AS Status,
+            -- TODO: cek dulu daftar Status asli di data (lihat catatan nomor 3),
+            -- lalu lengkapi CASE ini supaya tidak ada yang jatuh ke 'Lainnya'.
             CASE
                 WHEN Status = 'Closed'                         THEN 'Closed'
                 WHEN Status IN ('Open', 'Pending', 'Forward')  THEN 'Open'
@@ -159,7 +170,7 @@ def execute_query(con, sql: str, params: list | None = None) -> pl.DataFrame:
 # ===========================================================================
 @dataclass(frozen=True)
 class Filters:
-    """Filter sidebar dashboard. Nilai None = tidak difilter."""
+    """Filter dashboard. Nilai None = tidak difilter."""
     start_date: date | None = None
     end_date: date | None = None
     request_type: str | None = None
@@ -168,7 +179,7 @@ class Filters:
 
 
 def _filtered_cte(filters: Filters | None) -> tuple[str, list]:
-    """CTE `f` = view laporan setelah filter sidebar (parameterized)."""
+    """CTE `f` = view laporan setelah filter dashboard (parameterized)."""
     f = filters or Filters()
     conds, params = [], []
     if f.start_date:
@@ -204,9 +215,12 @@ def _run(con, select_sql: str, filters: Filters | None = None,
 
 
 # ===========================================================================
-# 1. OPSI FILTER SIDEBAR
+# [RENCANA 2] FILTER INTERAKTIF (di bawah KPI)
+# Dipakai untuk mengisi pilihan filter: slider tanggal, dropdown kategori,
+# dropdown wilayah, dan dropdown status.
 # ===========================================================================
 def query_rentang_tanggal(con):
+    """[RENCANA 2] Batas min/max tanggal untuk slider rentang tanggal."""
     return _run(con, """
         SELECT MIN(created_day) AS tanggal_min,
                MAX(created_day) AS tanggal_max
@@ -215,6 +229,7 @@ def query_rentang_tanggal(con):
 
 
 def query_opsi_kategori(con):
+    """[RENCANA 2] Daftar kategori (RequestType) untuk filter kategori."""
     return _run(con, """
         SELECT RequestType AS kategori, COUNT(*) AS total_laporan
         FROM f GROUP BY 1 ORDER BY total_laporan DESC
@@ -222,6 +237,7 @@ def query_opsi_kategori(con):
 
 
 def query_opsi_wilayah(con):
+    """[RENCANA 2] Daftar wilayah (Neighborhood Council) untuk filter wilayah."""
     return _run(con, """
         SELECT nc_name AS wilayah, COUNT(*) AS total_laporan
         FROM f GROUP BY 1 ORDER BY wilayah
@@ -229,6 +245,7 @@ def query_opsi_wilayah(con):
 
 
 def query_opsi_status(con):
+    """[RENCANA 2] Daftar status_group untuk filter status."""
     return _run(con, """
         SELECT status_group, COUNT(*) AS total_laporan
         FROM f GROUP BY 1 ORDER BY total_laporan DESC
@@ -236,9 +253,11 @@ def query_opsi_status(con):
 
 
 # ===========================================================================
-# 2. KPI & RINGKASAN
+# [RENCANA 1] HEADER & KEY METRICS KPI
+# Total Reports, Closed Reports, Open Reports, Completion Rate
 # ===========================================================================
 def query_total_laporan(con, filters: Filters | None = None):
+    """[RENCANA 1] Total Reports (versi ringan, hanya total + jumlah unik)."""
     return _run(con, """
         SELECT COUNT(*) AS total_laporan,
                COUNT(DISTINCT SRNumber) AS laporan_unik
@@ -247,17 +266,39 @@ def query_total_laporan(con, filters: Filters | None = None):
 
 
 def query_kpi(con, filters: Filters | None = None):
-    """KPI header. Completion rate = Closed / (semua selain Cancelled)."""
+    """[RENCANA 1] Semua kartu KPI header dalam satu query.
+
+    Mengikuti SEMUA filter dashboard (tanggal, kategori, wilayah, status),
+    jadi KPI berubah sesuai filter yang dipilih.
+
+    Kolom -> kartu di dashboard:
+        total_laporan        -> Total Laporan
+        laporan_selesai      -> Laporan Selesai (Closed)
+        laporan_terbuka      -> Laporan Terbuka (Open)
+        laporan_dibatalkan   -> Laporan Dibatalkan (Cancelled)
+        laporan_dialihkan    -> Laporan Dialihkan (Referred Out)
+        completion_rate_pct  -> Completion Rate
+        laporan_lainnya, laporan_unik, median_hari -> info tambahan (caption)
+
+    Completion Rate = Closed / (Closed + Open). Cancelled, Referred Out, dan
+    Lainnya tidak masuk penyebut, jadi konsisten dengan kartu Closed dan Open.
+    Catatan: jika filter status dipilih (misalnya Closed), status lain bernilai
+    0 sehingga completion rate menjadi 100% (atau kosong jika tidak ada Open).
+    Total = selesai + terbuka + dibatalkan + dialihkan + lainnya.
+    """
     return _run(con, """
         SELECT
             COUNT(*)                                              AS total_laporan,
+            COUNT(DISTINCT SRNumber)                              AS laporan_unik,
             COUNT(*) FILTER (WHERE status_group = 'Closed')       AS laporan_selesai,
             COUNT(*) FILTER (WHERE status_group = 'Open')         AS laporan_terbuka,
             COUNT(*) FILTER (WHERE status_group = 'Cancelled')    AS laporan_dibatalkan,
             COUNT(*) FILTER (WHERE status_group = 'Referred Out') AS laporan_dialihkan,
+            COUNT(*) FILTER (WHERE status_group = 'Lainnya')      AS laporan_lainnya,
             ROUND(100.0::DOUBLE
                   * COUNT(*) FILTER (WHERE status_group = 'Closed')
-                  / NULLIF(COUNT(*) FILTER (WHERE status_group <> 'Cancelled'), 0),
+                  / NULLIF(COUNT(*) FILTER (
+                        WHERE status_group IN ('Closed', 'Open')), 0),
                   2)                                              AS completion_rate_pct,
             ROUND(MEDIAN(duration_days), 2)                       AS median_hari,
             ROUND(AVG(duration_days), 2)                          AS rata_rata_hari
@@ -267,7 +308,10 @@ def query_kpi(con, filters: Filters | None = None):
 
 def query_distribusi_status(con, filters: Filters | None = None,
                             per_grup: bool = False):
-    """Distribusi status. per_grup=True memakai status_group (kelompok)."""
+    """[RENCANA 1] Pendukung KPI: distribusi status (tabel/caption di bawah KPI).
+
+    per_grup=True memakai status_group (kelompok).
+    """
     kolom = "status_group" if per_grup else "Status"
     return _run(con, f"""
         SELECT {kolom} AS status,
@@ -281,9 +325,11 @@ def query_distribusi_status(con, filters: Filters | None = None,
 
 
 # ===========================================================================
-# 3. TAB 1 - TREN TEMPORAL
+# [RENCANA 3] TAB 1 - TREN TEMPORAL
+# Line chart bulanan, tren harian, moving average, masuk vs selesai
 # ===========================================================================
 def query_tren_bulanan(con, filters: Filters | None = None):
+    """[RENCANA 3] Line chart jumlah laporan bulanan."""
     return _run(con, """
         SELECT created_month AS bulan, COUNT(*) AS total_laporan
         FROM f GROUP BY 1 ORDER BY 1
@@ -291,7 +337,7 @@ def query_tren_bulanan(con, filters: Filters | None = None):
 
 
 def query_tren_harian(con, filters: Filters | None = None):
-    """Jumlah laporan per hari + moving average 7 dan 30 hari."""
+    """[RENCANA 3] Tren per hari + moving average 7 dan 30 hari."""
     return _run(con, """
         SELECT
             created_day AS tanggal,
@@ -305,11 +351,11 @@ def query_tren_harian(con, filters: Filters | None = None):
 
 
 def query_masuk_vs_selesai(con, filters: Filters | None = None):
-    """Laporan masuk vs selesai per bulan.
+    """[RENCANA 3] Perbandingan laporan masuk vs selesai per bulan.
 
     Catatan: 'selesai' dihitung dari laporan yang dibuat dalam filter dan
     ditutup (Closed) sebelum akhir TAHUN_DATA, dikelompokkan menurut bulan
-    ClosedDate.
+    ClosedDate. Tulis penjelasan ini di caption grafik.
     """
     return _run(con, """
         SELECT bulan,
@@ -329,6 +375,7 @@ def query_masuk_vs_selesai(con, filters: Filters | None = None):
 
 
 def query_pola_hari(con, filters: Filters | None = None):
+    """[RENCANA 3] Tren jumlah laporan berdasarkan hari dalam seminggu."""
     return _run(con, """
         SELECT ISODOW(CreatedDate) AS urut,
                CASE ISODOW(CreatedDate)
@@ -342,6 +389,7 @@ def query_pola_hari(con, filters: Filters | None = None):
 
 
 def query_pola_jam(con, filters: Filters | None = None):
+    """[RENCANA 3] Tambahan: pola laporan per jam (opsional, di luar proposal)."""
     return _run(con, """
         SELECT HOUR(CreatedDate) AS jam, COUNT(*) AS total_laporan
         FROM f GROUP BY 1 ORDER BY 1
@@ -349,7 +397,7 @@ def query_pola_jam(con, filters: Filters | None = None):
 
 
 def query_tren_top_kategori(con, filters: Filters | None = None, n: int = 5):
-    """Tren bulanan untuk n kategori terbanyak."""
+    """[RENCANA 3] Tambahan: tren bulanan untuk n kategori terbanyak."""
     return _run(con, """
         SELECT created_month AS bulan, RequestType AS kategori,
                COUNT(*) AS total_laporan
@@ -363,10 +411,12 @@ def query_tren_top_kategori(con, filters: Filters | None = None, n: int = 5):
 
 
 # ===========================================================================
-# 4. TAB 2 - DISTRIBUSI & ANOMALI
+# [RENCANA 4] TAB 2 - ANALISIS DISTRIBUSI & ANOMALI
+# Top 10 jalan, donut kategori, stacked bar kategori x status,
+# kategori per jalan, durasi penyelesaian, anomali
 # ===========================================================================
 def query_top_10_jalan(con, filters: Filters | None = None, n: int = 10):
-    """Top-n jalan (jalan 'Unknown' tidak ikut diperingkat)."""
+    """[RENCANA 4] Bar chart Top 10 jalan (jalan 'Unknown' tidak diperingkat)."""
     return _run(con, f"""
         SELECT street_full AS nama_jalan, COUNT(*) AS total_laporan
         FROM f
@@ -378,6 +428,7 @@ def query_top_10_jalan(con, filters: Filters | None = None, n: int = 10):
 
 
 def query_distribusi_kategori(con, filters: Filters | None = None):
+    """[RENCANA 4] Distribusi seluruh kategori pengaduan (data lengkap)."""
     return _run(con, """
         SELECT RequestType AS kategori,
                COUNT(*) AS total_laporan,
@@ -388,7 +439,7 @@ def query_distribusi_kategori(con, filters: Filters | None = None):
 
 
 def query_kategori_donut(con, filters: Filters | None = None, top_n: int = 5):
-    """Untuk donut chart: top_n kategori + 'Others'."""
+    """[RENCANA 4] Donut chart distribusi kategori: top_n kategori + 'Others'."""
     return _run(con, f"""
         SELECT CASE WHEN rk <= {int(top_n)} THEN kategori ELSE 'Others' END
                    AS kategori,
@@ -407,7 +458,7 @@ def query_kategori_donut(con, filters: Filters | None = None, top_n: int = 5):
 
 
 def query_kategori_status(con, filters: Filters | None = None, n: int = 10):
-    """Stacked bar: n kategori teratas x status_group."""
+    """[RENCANA 4] Stacked bar chart: n kategori teratas x status_group."""
     return _run(con, """
         SELECT RequestType AS kategori, status_group,
                COUNT(*) AS total_laporan
@@ -422,7 +473,7 @@ def query_kategori_status(con, filters: Filters | None = None, n: int = 10):
 
 def query_kategori_per_jalan(con, filters: Filters | None = None,
                              n_jalan: int = 10):
-    """Komposisi kategori pada n jalan dengan laporan terbanyak."""
+    """[RENCANA 4] Analisis kategori pengaduan berdasarkan nama jalan."""
     return _run(con, """
         SELECT street_full AS nama_jalan, RequestType AS kategori,
                COUNT(*) AS total_laporan
@@ -437,6 +488,7 @@ def query_kategori_per_jalan(con, filters: Filters | None = None,
 
 
 def query_distribusi_owner(con, filters: Filters | None = None):
+    """[RENCANA 4] Distribusi laporan per departemen penanggung jawab."""
     return _run(con, """
         SELECT owner_name AS departemen,
                Owner      AS kode,
@@ -449,7 +501,7 @@ def query_distribusi_owner(con, filters: Filters | None = None):
 
 def query_durasi_per_kategori(con, filters: Filters | None = None,
                               min_laporan: int = 100):
-    """Waktu penyelesaian per kategori (hanya kategori dengan data cukup)."""
+    """[RENCANA 4] Wawasan: rata-rata waktu penyelesaian per kategori."""
     return _run(con, """
         SELECT RequestType AS kategori,
                COUNT(duration_days)                        AS n_selesai,
@@ -465,7 +517,7 @@ def query_durasi_per_kategori(con, filters: Filters | None = None,
 
 def query_durasi_per_owner(con, filters: Filters | None = None,
                            min_laporan: int = 100):
-    """Waktu penyelesaian per instansi (instansi kecil dikeluarkan)."""
+    """[RENCANA 4] Wawasan: rata-rata waktu penyelesaian per instansi."""
     return _run(con, """
         SELECT owner_name AS departemen,
                COUNT(duration_days)            AS n_selesai,
@@ -480,7 +532,7 @@ def query_durasi_per_owner(con, filters: Filters | None = None,
 
 def query_anomali_harian(con, filters: Filters | None = None,
                          z_min: float = 3.0):
-    """Hari dengan lonjakan/penurunan laporan tidak wajar (|z-score| > z_min)."""
+    """[RENCANA 4] Anomali: hari dengan lonjakan/penurunan (|z-score| > z_min)."""
     return _run(con, """
         SELECT d.created_day AS tanggal,
                d.n           AS total_laporan,
@@ -495,10 +547,11 @@ def query_anomali_harian(con, filters: Filters | None = None,
 
 
 # ===========================================================================
-# 5. TAB 3 - PETA / SPASIAL
+# [RENCANA 5] TAB 3 - PETA WILAYAH / SPASIAL
+# Peta persebaran lat/long, distribusi wilayah administratif, hotspot
 # ===========================================================================
 def query_peta_grid(con, filters: Filters | None = None, desimal: int = 2):
-    """Agregasi grid untuk density map (2 desimal ~ 1 km)."""
+    """[RENCANA 5] Density map: agregasi grid (2 desimal ~ 1 km)."""
     d = int(desimal)
     return _run(con, f"""
         SELECT ROUND(Latitude, {d})  AS lat,
@@ -511,7 +564,7 @@ def query_peta_grid(con, filters: Filters | None = None, desimal: int = 2):
 
 
 def query_peta_sampel(con, filters: Filters | None = None, n: int = 20000):
-    """Sampel titik acak (tetap, seed 42) agar scatter map tetap ringan."""
+    """[RENCANA 5] Scatter map: sampel titik acak (seed 42) agar tetap ringan."""
     return _run(con, f"""
         SELECT SRNumber, Latitude AS lat, Longitude AS lon,
                RequestType AS kategori, status_group
@@ -523,14 +576,18 @@ def query_peta_sampel(con, filters: Filters | None = None, n: int = 20000):
 
 def query_distribusi_wilayah(con, filters: Filters | None = None,
                              sertakan_unknown: bool = True):
-    """Per wilayah (Neighborhood Council): jumlah, completion rate, centroid."""
+    """[RENCANA 5] Distribusi per wilayah (NC): jumlah, completion rate, centroid.
+
+    Completion rate di sini memakai penyebut Closed + Open, sama dengan KPI.
+    """
     cond = "" if sertakan_unknown else "WHERE nc_name <> 'Unknown'"
     return _run(con, f"""
         SELECT nc_name AS wilayah,
                COUNT(*) AS total_laporan,
                ROUND(100.0::DOUBLE
                      * COUNT(*) FILTER (WHERE status_group = 'Closed')
-                     / NULLIF(COUNT(*) FILTER (WHERE status_group <> 'Cancelled'), 0),
+                     / NULLIF(COUNT(*) FILTER (
+                           WHERE status_group IN ('Closed', 'Open')), 0),
                      2) AS completion_rate_pct,
                ROUND(AVG(Latitude), 5)  AS lat,
                ROUND(AVG(Longitude), 5) AS lon
@@ -542,6 +599,7 @@ def query_distribusi_wilayah(con, filters: Filters | None = None,
 
 
 def query_distribusi_zip(con, filters: Filters | None = None):
+    """[RENCANA 5] Distribusi laporan berdasarkan kode pos (wilayah administratif)."""
     return _run(con, """
         SELECT zipcode, COUNT(*) AS total_laporan
         FROM f WHERE zipcode IS NOT NULL
@@ -550,6 +608,7 @@ def query_distribusi_zip(con, filters: Filters | None = None):
 
 
 def query_distribusi_apc(con, filters: Filters | None = None):
+    """[RENCANA 5] Distribusi laporan berdasarkan Area Planning Commission."""
     return _run(con, """
         SELECT apc AS area_perencanaan, COUNT(*) AS total_laporan
         FROM f GROUP BY 1 ORDER BY total_laporan DESC
@@ -558,7 +617,7 @@ def query_distribusi_apc(con, filters: Filters | None = None):
 
 def query_hotspot(con, filters: Filters | None = None, n: int = 20,
                   desimal: int = 3):
-    """Grid dengan konsentrasi laporan tertinggi."""
+    """[RENCANA 5] Identifikasi lokasi dengan konsentrasi laporan tertinggi."""
     d = int(desimal)
     return _run(con, f"""
         SELECT ROUND(Latitude, {d})  AS lat,
@@ -573,10 +632,12 @@ def query_hotspot(con, filters: Filters | None = None, n: int = 20,
 
 
 # ===========================================================================
-# 6. TAB 4 - TABEL DETAIL (dibatasi + pagination)
+# [RENCANA 6] TAB 4 - TABEL DATA DETAIL (dibatasi + pagination)
+# Nomor laporan, tanggal, jalan, jenis, status, departemen, tanggal selesai
 # ===========================================================================
 def query_tabel_detail(con, filters: Filters | None = None,
                        limit: int = 100, offset: int = 0):
+    """[RENCANA 6] Tabel detail laporan, memakai LIMIT/OFFSET untuk pagination."""
     return _run(con, f"""
         SELECT SRNumber     AS nomor_laporan,
                CreatedDate  AS tanggal_laporan,
@@ -592,12 +653,13 @@ def query_tabel_detail(con, filters: Filters | None = None,
 
 
 def query_jumlah_baris(con, filters: Filters | None = None) -> int:
-    """Total baris hasil filter (untuk pagination)."""
+    """[RENCANA 6] Total baris hasil filter (untuk menghitung jumlah halaman)."""
     return _run(con, "SELECT COUNT(*) AS n FROM f", filters)["n"][0]
 
 
 # ===========================================================================
-# 7. PEMERIKSAAN KUALITAS DATA (untuk dokumentasi cleaning)
+# [PENDUKUNG] PEMERIKSAAN KUALITAS DATA (untuk dokumentasi cleaning)
+# Tidak tampil di dashboard utama; dipakai untuk laporan / lampiran.
 # ===========================================================================
 def query_kualitas_data(con):
     return _run(con, """
@@ -627,11 +689,14 @@ def query_kualitas_data(con):
         UNION ALL
         SELECT 'ZipCode tidak valid / kosong', COUNT(*)
         FROM f WHERE zipcode IS NULL
+        UNION ALL
+        SELECT 'Status tidak terklasifikasi (status_group = Lainnya)', COUNT(*)
+        FROM f WHERE status_group = 'Lainnya'
     """)
 
 
 # ===========================================================================
-# 8. EKSPOR TABEL AGREGAT (opsional)
+# [PENDUKUNG] EKSPOR TABEL AGREGAT (opsional)
 # ===========================================================================
 def export_agregat(con, out_path: Path | str = AGG_PATH) -> Path:
     """Simpan agregasi harian (bukan data mentah) ke parquet kecil."""
