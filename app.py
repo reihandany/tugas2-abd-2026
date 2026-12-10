@@ -1624,29 +1624,58 @@ with tab2:
 # ---------------------------------------------------------------------------
 PETA = dict(center=dict(lat=34.05, lon=-118.25), zoom=8.8, map_style="carto-positron")
 
-with tab3:
-    section_header("map", "Peta Persebaran Pengaduan Geospasial")
+
+@st.fragment
+def render_peta_geospasial(active_filters: q.Filters):
     field_label("filter", "Mode tampilan titik peta:")
     mode = st.radio(
         "Tampilan peta",
         ["Titik laporan", "Titik per status"],
         horizontal=True,
         label_visibility="collapsed",
+        key="radio_mode_peta",
     )
-    df_titik = run("query_peta_sampel", f, n=5000)
+
+    df_titik = run("query_peta_sampel", active_filters, n=5000)
     if df_titik.is_empty():
         st.info("Tidak ada data untuk kombinasi filter ini.")
-    else:
-        t = df_titik.to_pandas()
-        hover = (
-            t["SRNumber"].astype(str)
-            + "<br>"
-            + t["kategori"]
-            + "<br>"
-            + t["status_group"]
+        return
+
+    t = df_titik.to_pandas()
+    hover = (
+        t["SRNumber"].astype(str)
+        + "<br>"
+        + t["kategori"]
+        + "<br>"
+        + t["status_group"]
+    )
+
+    fig = go.Figure()
+    if mode == "Titik laporan":
+        fig.add_trace(
+            go.Densitymap(
+                lat=t["lat"],
+                lon=t["lon"],
+                radius=14,
+                colorscale=[
+                    [0.0, "rgba(219, 234, 254, 0.0)"],
+                    [0.2, "#93C5FD"],
+                    [0.5, "#3B82F6"],
+                    [0.8, "#0066CC"],
+                    [1.0, "#003366"],
+                ],
+                colorbar=dict(
+                    title=dict(text="Kepadatan", font=dict(color=OBSIDIAN, size=12)),
+                    tickfont=dict(color=OBSIDIAN, size=11),
+                    thickness=14,
+                    len=0.75,
+                ),
+                hoverinfo="skip",
+                showlegend=False,
+            )
         )
-        fig = go.Figure()
-        # Cincin putih di bawah titik supaya tampil seperti pin presisi
+        judul_peta = "Peta kepadatan persebaran pengaduan"
+    else:
         fig.add_trace(
             go.Scattermap(
                 lat=t["lat"],
@@ -1657,55 +1686,66 @@ with tab3:
                 showlegend=False,
             )
         )
-        if mode == "Titik laporan":
+        for nama, grup in t.groupby("status_group"):
             fig.add_trace(
                 go.Scattermap(
-                    lat=t["lat"],
-                    lon=t["lon"],
+                    lat=grup["lat"],
+                    lon=grup["lon"],
                     mode="markers",
-                    marker=dict(size=9, color=PRIMARY_BLUE),
-                    text=hover,
+                    marker=dict(
+                        size=9,
+                        color=STATUS_MAP_COLORS.get(nama, "#64748B"),
+                    ),
+                    text=hover[grup.index],
                     hoverinfo="text",
-                    showlegend=False,
+                    name=nama,
                 )
             )
-            judul_peta = "Peta persebaran titik pengaduan"
-        else:
-            for nama, grup in t.groupby("status_group"):
-                fig.add_trace(
-                    go.Scattermap(
-                        lat=grup["lat"],
-                        lon=grup["lon"],
-                        mode="markers",
-                        marker=dict(
-                            size=9,
-                            color=STATUS_MAP_COLORS.get(nama, "#64748B"),
-                        ),
-                        text=hover[grup.index],
-                        hoverinfo="text",
-                        name=nama,
-                    )
-                )
-            judul_peta = "Peta persebaran titik pengaduan per status"
-        fig.update_layout(
-            map=dict(style=PETA["map_style"], center=PETA["center"], zoom=PETA["zoom"])
+        judul_peta = "Peta persebaran titik pengaduan per status"
+
+    fig = rapikan(
+        fig,
+        520,
+        legend="Status" if mode == "Titik per status" else None,
+        judul_grafik=judul_peta,
+    )
+    fig.update_layout(
+        uirevision="keep-map-view",
+        map=dict(
+            uirevision="keep-map-view",
+            style=PETA["map_style"],
+            center=PETA["center"],
+            zoom=PETA["zoom"],
+        ),
+    )
+
+    st.plotly_chart(
+        fig,
+        key="peta_geospasial_utama",
+        width="stretch",
+        theme=None,
+        config={"scrollZoom": True, "displayModeBar": True},
+    )
+
+    if mode == "Titik laporan":
+        icon_caption(
+            "info",
+            "Area biru yang lebih pekat menunjukkan konsentrasi pengaduan yang lebih "
+            "tinggi (berdasarkan sampel acak 5.000 titik). Zoom untuk melihat detail "
+            "kepadatan per kawasan.",
         )
-        st.plotly_chart(
-            rapikan(
-                fig,
-                520,
-                legend="Status" if mode == "Titik per status" else None,
-                judul_grafik=judul_peta,
-            ),
-            width="stretch",
-            theme=None,
-        )
+    else:
         icon_caption(
             "info",
             "Setiap titik = satu laporan (sampel acak 5.000 titik agar peta tetap "
             "ringan). Zoom untuk melihat posisinya, arahkan kursor untuk melihat "
             "nomor laporan, kategori, dan status.",
         )
+
+
+with tab3:
+    section_header("map", "Peta Persebaran Pengaduan Geospasial")
+    render_peta_geospasial(f)
 
     section_header("compass", "Wilayah dengan laporan terbanyak")
     tampil(
@@ -1730,7 +1770,7 @@ with tab3:
         st.info("Tidak ada data untuk kombinasi filter ini.")
     else:
         st.dataframe(df_hot, width="stretch", hide_index=True, height=420)
-
+        
 # ---------------------------------------------------------------------------
 # [RENCANA 6] Tab 4 - Tabel detail
 # ---------------------------------------------------------------------------
