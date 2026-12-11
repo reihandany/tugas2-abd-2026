@@ -502,6 +502,7 @@ hr { border-color: var(--line) !important; }
     align-items: center;
     gap: 9px;
     padding: 6px 15px;
+    margin-top: 0.7rem;
     margin-bottom: 12px;
     border-radius: 999px;
     font-size: 0.75rem;
@@ -519,7 +520,7 @@ hr { border-color: var(--line) !important; }
     display: flex;
     align-items: center;
     gap: 18px;
-    margin: 0.2rem 0 1.3rem 0;
+    margin: 2rem 0 1.3rem 0;
 }
 .apple-hero-icon {
     display: inline-flex;
@@ -1486,11 +1487,6 @@ def tampil(
 # ---------------------------------------------------------------------------
 # Hero Header
 # ---------------------------------------------------------------------------
-st.markdown(
-    '<div class="apple-eyebrow"><span class="apple-svg-icon icon-building"></span>'
-    "<span>Los Angeles Civic Intelligence • 2024</span></div>",
-    unsafe_allow_html=True,
-)
 st.markdown(
     """
     <div class="apple-hero">
