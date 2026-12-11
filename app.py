@@ -7,6 +7,10 @@ Struktur mengikuti Bagian 5 proposal:
 
 Semua data diambil dari src/queries.py (DuckDB -> Polars).
 Jalankan: streamlit run app.py
+
+Versi ini menambahkan UX loading:
+    - Loading screen saat koneksi pertama ke Hugging Face (DuckDB + opsi filter)
+    - Skeleton shimmer untuk KPI, grafik, peta, dan tabel selama query berjalan
 """
 
 from __future__ import annotations
@@ -199,10 +203,8 @@ def render_hero_kpi_card(
     label: str,
     value: str,
     subtitle: str,
-    median_text: str,
-    lainnya_text: str,
 ):
-    """Kartu KPI Hero besar (biru glossy) dengan ringkasan metrik di bagian bawah."""
+    """Kartu KPI Hero besar (biru glossy)."""
     st.markdown(
         f"""
         <div class="apple-kpi-hero">
@@ -211,21 +213,10 @@ def render_hero_kpi_card(
                     <div class="apple-kpi-hero-icon">
                         <span class="apple-svg-icon icon-{icon_name}"></span>
                     </div>
-                    <span class="apple-kpi-hero-badge">RINGKASAN UTAMA</span>
                 </div>
                 <div class="apple-kpi-hero-label">{label}</div>
                 <div class="apple-kpi-hero-value">{value}</div>
                 <div class="apple-kpi-hero-sub">{subtitle}</div>
-            </div>
-            <div class="apple-kpi-hero-footer">
-                <span class="apple-kpi-hero-pill">
-                    <span class="apple-svg-icon icon-timer"></span>
-                    <span>{median_text}</span>
-                </span>
-                <span class="apple-kpi-hero-pill">
-                    <span class="apple-svg-icon icon-info"></span>
-                    <span>{lainnya_text}</span>
-                </span>
             </div>
         </div>
         """,
@@ -339,6 +330,112 @@ def build_chart_title(base_title: str, filters: q.Filters | None) -> tuple[str, 
         f"<span style='font-size:11.5px; color:{MUTED_SLATE};'>{subjudul_baris_2}</span>",
         62,
     )
+
+
+# ---------------------------------------------------------------------------
+# Skeleton & loading (HTML satu baris agar aman dari parser markdown)
+# ---------------------------------------------------------------------------
+_SK_BAR_HEIGHTS = (42, 68, 54, 82, 60, 90, 48, 74, 64, 86, 56, 70)
+
+
+def skeleton_chart_html(tinggi: int = 360) -> str:
+    """Placeholder kartu grafik: judul + deretan batang bergerak (shimmer)."""
+    bars = "".join(
+        f'<span class="sk sk-bar" style="height:{h}%"></span>'
+        for h in _SK_BAR_HEIGHTS
+    )
+    return (
+        f'<div class="sk-card" style="height:{tinggi + 22}px">'
+        '<div class="sk sk-title"></div>'
+        f'<div class="sk-bars">{bars}</div>'
+        "</div>"
+    )
+
+
+def skeleton_map_html(tinggi: int = 520) -> str:
+    """Placeholder peta: kartu besar dengan titik-titik samar."""
+    return (
+        f'<div class="sk-card" style="height:{tinggi + 22}px">'
+        '<div class="sk sk-title"></div>'
+        '<div class="sk sk-map"><span class="sk-map-pulse"></span></div>'
+        "</div>"
+    )
+
+
+def skeleton_table_html(tinggi: int = 420, baris: int = 9) -> str:
+    """Placeholder tabel: baris header + baris-baris isi."""
+    rows = "".join(
+        '<div class="sk-row"><span class="sk sk-cell sk-w1"></span>'
+        '<span class="sk sk-cell sk-w2"></span><span class="sk sk-cell sk-w3"></span>'
+        '<span class="sk sk-cell sk-w2"></span></div>'
+        for _ in range(baris)
+    )
+    return (
+        f'<div class="sk-card sk-table" style="min-height:{tinggi}px">'
+        '<div class="sk sk-title"></div>'
+        f"{rows}</div>"
+    )
+
+
+def skeleton_kpi_html() -> str:
+    """Placeholder KPI bento: 1 hero + 5 kartu kecil, ukuran sama dengan aslinya."""
+    mini = (
+        '<div class="sk-kpi-mini"><div class="sk-kpi-mini-top">'
+        '<span class="sk sk-kpi-icon"></span><span class="sk sk-line sk-w2"></span></div>'
+        '<span class="sk sk-line sk-kpi-val"></span>'
+        '<span class="sk sk-line sk-w3"></span></div>'
+    )
+    return (
+        '<div class="sk-kpi-grid">'
+        '<div class="sk-kpi-hero"><div class="sk-kpi-hero-top">'
+        '<span class="sk-hero-ico"></span></div>'
+        '<div><span class="sk-hero-line sk-hero-l1"></span>'
+        '<span class="sk-hero-line sk-hero-l2"></span>'
+        '<span class="sk-hero-line sk-hero-l3"></span></div></div>'
+        f'<div class="sk-kpi-right">{mini * 5}</div>'
+        "</div>"
+    )
+
+
+def loader_html(judul: str, keterangan: str) -> str:
+    """Loading screen koneksi pertama ke Hugging Face."""
+    return (
+        '<div class="boot-loader">'
+        '<div class="boot-ring"><span class="apple-svg-icon icon-database"></span></div>'
+        '<div class="boot-text">'
+        f'<div class="boot-title">{html.escape(judul)}</div>'
+        f'<div class="boot-sub">{html.escape(keterangan)}</div>'
+        '<div class="boot-track"><span class="boot-fill"></span></div>'
+        "</div></div>"
+    )
+
+
+# Jenis & tinggi skeleton per query. None = tanpa skeleton (query cepat/kecil).
+SKELETON_PER_QUERY: dict[str, tuple[str, int] | None] = {
+    "query_kpi": None,
+    "query_jumlah_baris": None,
+    "query_peta_sampel": ("map", 520),
+    "query_tabel_detail": ("table", 420),
+    "query_hotspot": ("table", 420),
+    "query_top_10_jalan": ("chart", 380),
+    "query_kategori_donut": ("chart", 380),
+    "query_kategori_status": ("chart", 400),
+    "query_kategori_per_jalan": ("chart", 420),
+    "query_durasi_per_kategori": ("chart", 400),
+    "query_durasi_per_owner": ("chart", 400),
+    "query_distribusi_wilayah": ("chart", 420),
+}
+
+
+def _skeleton_untuk(nama: str) -> str | None:
+    jenis, tinggi = SKELETON_PER_QUERY.get(nama, ("chart", 360)) or (None, 0)
+    if jenis == "map":
+        return skeleton_map_html(tinggi)
+    if jenis == "table":
+        return skeleton_table_html(tinggi)
+    if jenis == "chart":
+        return skeleton_chart_html(tinggi)
+    return None
 
 
 BASE_CSS = """
@@ -1006,6 +1103,242 @@ label[data-baseweb="radio"] > div:first-child { border-color: #94A3B8 !important
 }
 .apple-footer .apple-svg-icon { width: 22px; height: 22px; color: var(--primary); }
 
+/* =====================================================================
+   LOADING & SKELETON (tambahan: tidak mengubah style di atas)
+   ===================================================================== */
+@keyframes sk-shimmer {
+    0%   { background-position: 200% 0; }
+    100% { background-position: -200% 0; }
+}
+@keyframes sk-spin { to { transform: rotate(360deg); } }
+@keyframes sk-slide {
+    0%   { transform: translateX(-100%); }
+    100% { transform: translateX(260%); }
+}
+@keyframes sk-pulse {
+    0%, 100% { transform: scale(0.6); opacity: 0.55; }
+    50%      { transform: scale(1.5); opacity: 0; }
+}
+@keyframes sk-fade-in {
+    from { opacity: 0; }
+    to   { opacity: 1; }
+}
+
+/* Blok shimmer dasar: biru sangat pucat, selaras palet */
+.sk {
+    display: block;
+    background: linear-gradient(90deg, #E6EEF9 0%, #F6F9FE 45%, #E6EEF9 90%);
+    background-size: 200% 100%;
+    animation: sk-shimmer 1.6s ease-in-out infinite;
+    border-radius: 10px;
+}
+
+/* Kartu skeleton: meniru kartu grafik asli (ukuran, border, bayangan) */
+.sk-card {
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 20px;
+    padding: 14px 16px 12px 16px;
+    box-shadow: var(--shadow-md), 0 1px 3px rgba(0, 102, 204, 0.04);
+    margin-bottom: 1.4rem;
+    overflow: hidden;
+}
+.sk-title { height: 16px; width: 46%; margin: 4px auto 0 auto; }
+.sk-bars {
+    flex: 1;
+    display: flex;
+    align-items: flex-end;
+    gap: 2.2%;
+    padding: 6px 4px 4px 4px;
+    border-bottom: 1px solid var(--line);
+}
+.sk-bar { flex: 1; border-radius: 8px 8px 2px 2px; }
+.sk-bar:nth-child(2n)  { animation-delay: 0.12s; }
+.sk-bar:nth-child(3n)  { animation-delay: 0.24s; }
+.sk-map {
+    position: relative;
+    flex: 1;
+    border-radius: 14px;
+}
+.sk-map-pulse {
+    position: absolute;
+    top: 46%;
+    left: 50%;
+    width: 46px;
+    height: 46px;
+    margin: -23px 0 0 -23px;
+    border-radius: 50%;
+    background: rgba(0, 102, 204, 0.35);
+    animation: sk-pulse 1.8s ease-out infinite;
+}
+.sk-table { gap: 12px; }
+.sk-row { display: flex; gap: 14px; }
+.sk-cell { height: 18px; }
+.sk-w1 { flex: 1.2; }
+.sk-w2 { flex: 2; }
+.sk-w3 { flex: 1; }
+.sk-line { height: 12px; border-radius: 6px; }
+
+/* KPI skeleton: grid sama dengan layout hero + 5 kartu kecil */
+.sk-kpi-grid {
+    display: grid;
+    grid-template-columns: 1.25fr 2.35fr;
+    gap: 1rem;
+    margin-bottom: 0.4rem;
+}
+.sk-kpi-hero {
+    box-sizing: border-box;
+    min-height: 248px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 1.35rem 1.45rem;
+    border-radius: 22px;
+    background: linear-gradient(145deg, #0A74DA 0%, #004999 100%);
+    box-shadow: 0 16px 34px rgba(0, 102, 204, 0.18);
+    position: relative;
+    overflow: hidden;
+}
+.sk-kpi-hero::after,
+.sk-hero-ico::after,
+.sk-hero-pill::after,
+.sk-hero-line::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.28) 50%, transparent 100%);
+    animation: sk-slide 1.6s ease-in-out infinite;
+}
+.sk-kpi-hero::after { width: 40%; }
+.sk-kpi-hero-top { display: flex; justify-content: space-between; align-items: center; }
+.sk-hero-ico {
+    position: relative; overflow: hidden;
+    width: 50px; height: 50px; border-radius: 15px;
+    background: rgba(255, 255, 255, 0.18);
+}
+.sk-hero-pill {
+    position: relative; overflow: hidden; display: inline-block;
+    width: 96px; height: 26px; border-radius: 999px;
+    background: rgba(255, 255, 255, 0.16);
+}
+.sk-hero-line {
+    position: relative; overflow: hidden; display: block;
+    border-radius: 8px; background: rgba(255, 255, 255, 0.2);
+}
+.sk-hero-l1 { width: 38%; height: 12px; margin-bottom: 12px; }
+.sk-hero-l2 { width: 72%; height: 38px; margin-bottom: 12px; }
+.sk-hero-l3 { width: 56%; height: 11px; }
+.sk-hero-foot { display: flex; gap: 8px; }
+.sk-hero-foot .sk-hero-pill { width: 130px; border-radius: 10px; }
+
+.sk-kpi-right {
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    gap: 0.65rem;
+    align-content: start;
+}
+.sk-kpi-mini {
+    box-sizing: border-box;
+    grid-column: span 2;
+    min-height: 116px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 8px;
+    background: linear-gradient(165deg, #FFFFFF 0%, #F4F8FD 100%);
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    padding: 0.88rem 1rem;
+    box-shadow: var(--shadow-sm);
+}
+.sk-kpi-mini:nth-child(n+4) { grid-column: span 3; }
+.sk-kpi-mini-top { display: flex; align-items: center; gap: 9px; }
+.sk-kpi-mini-top .sk-line { flex: 1; max-width: 60%; }
+.sk-kpi-icon { width: 34px; height: 34px; border-radius: 10px; flex-shrink: 0; }
+.sk-kpi-val { height: 22px; width: 52%; border-radius: 8px; }
+
+/* Loading screen koneksi pertama ke Hugging Face */
+.boot-loader {
+    display: flex;
+    align-items: center;
+    gap: 22px;
+    padding: 1.6rem 1.8rem;
+    margin: 0.4rem 0 1.4rem 0;
+    background: linear-gradient(180deg, #FFFFFF 0%, #F5F9FF 100%);
+    border: 1px solid var(--line);
+    border-radius: 22px;
+    box-shadow: var(--shadow-md);
+}
+.boot-ring {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 68px;
+    height: 68px;
+    flex-shrink: 0;
+    color: var(--primary);
+}
+.boot-ring::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    border: 3px solid var(--line);
+    border-top-color: var(--primary);
+    animation: sk-spin 0.9s linear infinite;
+}
+.boot-ring .apple-svg-icon { width: 28px; height: 28px; color: var(--primary); }
+.boot-text { flex: 1; min-width: 0; }
+.boot-title {
+    font-size: 1.08rem;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    color: var(--obsidian);
+}
+.boot-sub {
+    font-size: 0.86rem;
+    color: var(--muted);
+    margin: 0.2rem 0 0.8rem 0;
+}
+.boot-track {
+    position: relative;
+    height: 5px;
+    border-radius: 999px;
+    background: #DBEAFE;
+    overflow: hidden;
+}
+.boot-fill {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 38%;
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #0066CC 0%, #3B82F6 100%);
+    animation: sk-slide 1.3s ease-in-out infinite;
+}
+
+/* Konten asli muncul halus setelah skeleton hilang */
+[data-testid="stPlotlyChart"],
+.apple-kpi-hero,
+.apple-kpi-mini {
+    animation: sk-fade-in 0.35s ease both;
+}
+
+@media (max-width: 900px) {
+    .sk-kpi-grid { grid-template-columns: 1fr; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .sk, .sk-hero-line::after, .sk-hero-pill::after, .sk-hero-ico::after,
+    .sk-kpi-hero::after, .boot-fill, .sk-map-pulse { animation: none; }
+    .boot-ring::before { animation-duration: 2.4s; }
+}
+
 /*ICONS*/
 </style>
 """
@@ -1016,15 +1349,32 @@ st.markdown(BASE_CSS.replace("/*ICONS*/", build_icon_css()), unsafe_allow_html=T
 # ---------------------------------------------------------------------------
 # Koneksi + cache
 # ---------------------------------------------------------------------------
-@st.cache_resource(show_spinner="Menyiapkan DuckDB...")
+@st.cache_resource(show_spinner=False)
 def get_con():
     return q.get_connection()
 
 
 @st.cache_data(show_spinner=False)
-def run(nama: str, filters: q.Filters, **kwargs):
+def _run_cached(nama: str, filters: q.Filters, **kwargs):
     """Jalankan query_* ber-filter dan simpan hasilnya di cache."""
     return getattr(q, nama)(get_con(), filters, **kwargs)
+
+
+def run(nama: str, filters: q.Filters, **kwargs):
+    """Seperti query_* ber-cache, tetapi menampilkan skeleton selama query berjalan.
+
+    Skeleton dipasang di posisi yang akan ditempati grafik/tabel, lalu dihapus
+    begitu data siap (atau langsung bila hasil sudah ada di cache).
+    """
+    sk = _skeleton_untuk(nama)
+    if sk is None:
+        return _run_cached(nama, filters, **kwargs)
+    slot = st.empty()
+    slot.markdown(sk, unsafe_allow_html=True)
+    try:
+        return _run_cached(nama, filters, **kwargs)
+    finally:
+        slot.empty()
 
 
 @st.cache_data(show_spinner=False)
@@ -1157,21 +1507,41 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
+# ---------------------------------------------------------------------------
+# Loading screen: koneksi DuckDB -> Hugging Face + opsi filter
+# Hanya terasa lama pada akses pertama; setelahnya semua dari cache.
+# ---------------------------------------------------------------------------
+boot = st.empty()
+boot.markdown(
+    loader_html(
+        "Menghubungkan ke dataset LA 311",
+        "Membaca data langsung dari Hugging Face, mohon tunggu sebentar.",
+    ),
+    unsafe_allow_html=True,
+)
 try:
     get_con()
-except (FileNotFoundError, ValueError) as e:
+    rng = opsi("query_rentang_tanggal").row(0, named=True)
+    OPSI_KATEGORI = opsi("query_opsi_kategori")["kategori"].to_list()
+    OPSI_WILAYAH = opsi("query_opsi_wilayah")["wilayah"].to_list()
+    OPSI_STATUS = opsi("query_opsi_status")["status_group"].to_list()
+except (FileNotFoundError, ValueError, ConnectionError) as e:
+    boot.empty()
     st.error(str(e))
     st.stop()
+boot.empty()
 
 # ---------------------------------------------------------------------------
 # [RENCANA 1] KPI - tempat disiapkan dulu (di atas), diisi setelah filter dibaca
+# Skeleton KPI tampil sampai data KPI siap.
 # ---------------------------------------------------------------------------
 kpi_slot = st.container(key="kpi")
+kpi_ph = kpi_slot.empty()
+kpi_ph.markdown(skeleton_kpi_html(), unsafe_allow_html=True)
 
 # ---------------------------------------------------------------------------
 # [RENCANA 2] Filter - di bawah KPI, berlaku untuk KPI dan semua tab
 # ---------------------------------------------------------------------------
-rng = opsi("query_rentang_tanggal").row(0, named=True)
 tmin, tmax = rng["tanggal_min"], rng["tanggal_max"]
 
 PRESET_PERIODE = [
@@ -1234,7 +1604,7 @@ with st.container(key="filter_panel"):
         field_label("tag", "Kategori Pengaduan")
         kategori = st.selectbox(
             "Kategori",
-            ["Semua"] + opsi("query_opsi_kategori")["kategori"].to_list(),
+            ["Semua"] + OPSI_KATEGORI,
             key="filter_kategori",
             label_visibility="collapsed",
         )
@@ -1242,7 +1612,7 @@ with st.container(key="filter_panel"):
         field_label("map-pin", "Wilayah (Neighborhood Council)")
         wilayah = st.selectbox(
             "Wilayah (Neighborhood Council)",
-            ["Semua"] + opsi("query_opsi_wilayah")["wilayah"].to_list(),
+            ["Semua"] + OPSI_WILAYAH,
             key="filter_wilayah",
             label_visibility="collapsed",
         )
@@ -1250,7 +1620,7 @@ with st.container(key="filter_panel"):
         field_label("check-square", "Status Laporan")
         status = st.selectbox(
             "Status",
-            ["Semua"] + opsi("query_opsi_status")["status_group"].to_list(),
+            ["Semua"] + OPSI_STATUS,
             key="filter_status",
             label_visibility="collapsed",
         )
@@ -1313,7 +1683,8 @@ pct_terbuka = (k["laporan_terbuka"] / total_denom) * 100
 pct_batal = (k["laporan_dibatalkan"] / total_denom) * 100
 pct_alih = (k["laporan_dialihkan"] / total_denom) * 100
 
-with kpi_slot:
+# kpi_ph.container() menggantikan skeleton KPI dengan kartu asli
+with kpi_ph.container():
     col_hero, col_grid = st.columns([1.25, 2.35], gap="medium")
 
     with col_hero:
@@ -1322,12 +1693,6 @@ with kpi_slot:
             label="Total Laporan",
             value=f"{total_lap:,}",
             subtitle="Akumulasi pengaduan publik sesuai filter aktif",
-            median_text=(
-                f"Median selesai: {median:.1f} hari"
-                if median is not None
-                else "Median selesai: -"
-            ),
-            lainnya_text=f"Status lain: {k['laporan_lainnya']:,}",
         )
 
     with col_grid:
@@ -1770,7 +2135,7 @@ with tab3:
         st.info("Tidak ada data untuk kombinasi filter ini.")
     else:
         st.dataframe(df_hot, width="stretch", hide_index=True, height=420)
-        
+
 # ---------------------------------------------------------------------------
 # [RENCANA 6] Tab 4 - Tabel detail
 # ---------------------------------------------------------------------------

@@ -1,19 +1,19 @@
 """Backend analitik LA 311: DuckDB (cleaning + query SQL) -> hasil Polars.
 
 Alur:
-    Parquet mentah (data/raw/2024.parquet, tidak diubah)
+    Parquet publik Hugging Face (hf://datasets/311-data/2024)
     -> DuckDB view `laporan` (cleaning + kolom turunan dihitung saat query)
     -> agregasi SQL -> hasil berupa Polars DataFrame -> Streamlit/Plotly
 
-Tidak ada file hasil cleaning yang ditulis: file mentah dibaca langsung
-oleh DuckDB (kolom yang tidak dipakai tidak ikut dibaca dari disk).
+Tidak ada file lokal wajib untuk deployment: DuckDB membaca langsung
+kolom dan baris yang dibutuhkan dari Hugging Face lewat HTTP range request.
 
 Semua fungsi query_* menerima `filters` (opsional) sehingga filter dashboard
 (tanggal, kategori, wilayah, status) otomatis berlaku di semua grafik.
 
 PEMETAAN KE PROPOSAL (Bagian 5 - Rencana Tampilan Dashboard):
     [RENCANA 1] Header & Key Metrics KPI
-    [RENCANA 2] Filter Interaktif (Sidebar)
+    [RENCANA 2] Filter Interaktif
     [RENCANA 3] Tab 1 - Tren Temporal
     [RENCANA 4] Tab 2 - Analisis Distribusi & Anomali
     [RENCANA 5] Tab 3 - Peta Wilayah / Spasial
@@ -23,6 +23,7 @@ PEMETAAN KE PROPOSAL (Bagian 5 - Rencana Tampilan Dashboard):
 
 from __future__ import annotations
 
+import tempfile
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -31,9 +32,13 @@ import duckdb
 import polars as pl
 
 # ---------------------------------------------------------------------------
-# Konfigurasi
+# Konfigurasi Sumber Data (Hugging Face Public Dataset)
 # ---------------------------------------------------------------------------
-RAW_PATH = Path("data/raw/2024.parquet")
+HF_REPO_ID = "311-data/2024"
+HF_CANDIDATE_URIS = (
+    f"hf://datasets/{HF_REPO_ID}/**/*.parquet",
+    f"hf://datasets/{HF_REPO_ID}@~parquet/**/*.parquet",
+)
 AGG_PATH = Path("data/processed/agg_daily.parquet")  # opsional (export_agregat)
 
 TAHUN_DATA = 2024  # batas "laporan selesai" pada query masuk vs selesai
@@ -82,8 +87,6 @@ def _sql_cleaning(sumber: str) -> str:
             DATE_TRUNC('month', CAST(CreatedDate AS TIMESTAMP)) AS created_month,
             COALESCE(RequestType, 'Unknown')                   AS RequestType,
             COALESCE(Status, 'Unknown')                        AS Status,
-            -- TODO: cek dulu daftar Status asli di data (lihat catatan nomor 3),
-            -- lalu lengkapi CASE ini supaya tidak ada yang jatuh ke 'Lainnya'.
             CASE
                 WHEN Status = 'Closed'                         THEN 'Closed'
                 WHEN Status IN ('Open', 'Pending', 'Forward')  THEN 'Open'
@@ -119,31 +122,51 @@ def _sql_cleaning(sumber: str) -> str:
     """
 
 
+def _resolve_hf_source(con: duckdb.DuckDBPyConnection) -> tuple[str, set[str]]:
+    """Temukan URI Parquet aktif di Hugging Face dan ambil daftar kolomnya."""
+    last_error: Exception | None = None
+    for uri in HF_CANDIDATE_URIS:
+        try:
+            rows = con.execute(
+                f"DESCRIBE SELECT * FROM read_parquet('{uri}')"
+            ).fetchall()
+            if rows:
+                return uri, {baris[0] for baris in rows}
+        except duckdb.Error as err:
+            last_error = err
+
+    raise ConnectionError(
+        f"Gagal mengakses dataset Hugging Face '{HF_REPO_ID}'. "
+        f"Pastikan koneksi internet tersedia dan repo publik. Detail: {last_error}"
+    )
+
+
 def get_connection(materialize: bool = False) -> duckdb.DuckDBPyConnection:
-    """Membuat koneksi DuckDB dengan `laporan` = data mentah yang sudah dibersihkan.
+    """Membuat koneksi DuckDB ke Hugging Face dengan `laporan` siap pakai.
 
-    materialize=False (default): `laporan` berupa VIEW, data dibaca dari parquet
-        saat query (hemat memori).
-    materialize=True: `laporan` disalin ke tabel in-memory sekali di awal
-        (query lebih cepat, memakai lebih banyak RAM).
+    materialize=False (default): `laporan` berupa VIEW, data dibaca remote
+        dari Hugging Face saat query (hemat RAM untuk Streamlit Cloud).
+    materialize=True: `laporan` disalin ke tabel in-memory sekali di awal.
     """
-    if not RAW_PATH.exists():
-        raise FileNotFoundError(f"Dataset tidak ditemukan: {RAW_PATH}")
-
     con = duckdb.connect(database=":memory:")
-    sumber = RAW_PATH.as_posix()
 
-    kolom = {
-        baris[0]
-        for baris in con.execute(
-            f"DESCRIBE SELECT * FROM read_parquet('{sumber}')"
-        ).fetchall()
-    }
+    # Direktori sementara lintas OS (Windows lokal & Linux Streamlit Cloud)
+    duckdb_home = Path(tempfile.gettempdir()) / "duckdb_home"
+    duckdb_home.mkdir(parents=True, exist_ok=True)
+    safe_home = duckdb_home.as_posix().replace("'", "''")
+    con.execute(f"SET home_directory='{safe_home}';")
+
+    con.execute("INSTALL httpfs; LOAD httpfs;")
+    con.execute("SET memory_limit='650MB';")
+    con.execute("SET threads=2;")
+    con.execute("SET enable_http_metadata_cache=true;")
+
+    sumber, kolom = _resolve_hf_source(con)
     kurang = KOLOM_WAJIB - kolom
     if kurang:
         raise ValueError(
-            f"Kolom berikut tidak ada di {RAW_PATH}: {sorted(kurang)}. "
-            "Pastikan file adalah dataset LA 311 asli."
+            f"Kolom berikut tidak ada di {sumber}: {sorted(kurang)}. "
+            "Pastikan dataset adalah LA 311 Service Requests 2024."
         )
 
     jenis = "TABLE" if materialize else "VIEW"
@@ -166,7 +189,7 @@ def execute_query(con, sql: str, params: list | None = None) -> pl.DataFrame:
 
 
 # ===========================================================================
-# FILTER SIDEBAR
+# FILTER DASHBOARD
 # ===========================================================================
 @dataclass(frozen=True)
 class Filters:
@@ -216,11 +239,9 @@ def _run(con, select_sql: str, filters: Filters | None = None,
 
 # ===========================================================================
 # [RENCANA 2] FILTER INTERAKTIF (di bawah KPI)
-# Dipakai untuk mengisi pilihan filter: slider tanggal, dropdown kategori,
-# dropdown wilayah, dan dropdown status.
 # ===========================================================================
 def query_rentang_tanggal(con):
-    """[RENCANA 2] Batas min/max tanggal untuk slider rentang tanggal."""
+    """[RENCANA 2] Batas min/max tanggal untuk pemilih rentang tanggal."""
     return _run(con, """
         SELECT MIN(created_day) AS tanggal_min,
                MAX(created_day) AS tanggal_max
@@ -254,7 +275,6 @@ def query_opsi_status(con):
 
 # ===========================================================================
 # [RENCANA 1] HEADER & KEY METRICS KPI
-# Total Reports, Closed Reports, Open Reports, Completion Rate
 # ===========================================================================
 def query_total_laporan(con, filters: Filters | None = None):
     """[RENCANA 1] Total Reports (versi ringan, hanya total + jumlah unik)."""
@@ -266,26 +286,7 @@ def query_total_laporan(con, filters: Filters | None = None):
 
 
 def query_kpi(con, filters: Filters | None = None):
-    """[RENCANA 1] Semua kartu KPI header dalam satu query.
-
-    Mengikuti SEMUA filter dashboard (tanggal, kategori, wilayah, status),
-    jadi KPI berubah sesuai filter yang dipilih.
-
-    Kolom -> kartu di dashboard:
-        total_laporan        -> Total Laporan
-        laporan_selesai      -> Laporan Selesai (Closed)
-        laporan_terbuka      -> Laporan Terbuka (Open)
-        laporan_dibatalkan   -> Laporan Dibatalkan (Cancelled)
-        laporan_dialihkan    -> Laporan Dialihkan (Referred Out)
-        completion_rate_pct  -> Completion Rate
-        laporan_lainnya, laporan_unik, median_hari -> info tambahan (caption)
-
-    Completion Rate = Closed / (Closed + Open). Cancelled, Referred Out, dan
-    Lainnya tidak masuk penyebut, jadi konsisten dengan kartu Closed dan Open.
-    Catatan: jika filter status dipilih (misalnya Closed), status lain bernilai
-    0 sehingga completion rate menjadi 100% (atau kosong jika tidak ada Open).
-    Total = selesai + terbuka + dibatalkan + dialihkan + lainnya.
-    """
+    """[RENCANA 1] Semua kartu KPI header dalam satu query."""
     return _run(con, """
         SELECT
             COUNT(*)                                              AS total_laporan,
@@ -308,10 +309,7 @@ def query_kpi(con, filters: Filters | None = None):
 
 def query_distribusi_status(con, filters: Filters | None = None,
                             per_grup: bool = False):
-    """[RENCANA 1] Pendukung KPI: distribusi status (tabel/caption di bawah KPI).
-
-    per_grup=True memakai status_group (kelompok).
-    """
+    """[RENCANA 1] Pendukung KPI: distribusi status."""
     kolom = "status_group" if per_grup else "Status"
     return _run(con, f"""
         SELECT {kolom} AS status,
@@ -326,7 +324,6 @@ def query_distribusi_status(con, filters: Filters | None = None,
 
 # ===========================================================================
 # [RENCANA 3] TAB 1 - TREN TEMPORAL
-# Line chart bulanan, tren harian, moving average, masuk vs selesai
 # ===========================================================================
 def query_tren_bulanan(con, filters: Filters | None = None):
     """[RENCANA 3] Line chart jumlah laporan bulanan."""
@@ -351,12 +348,7 @@ def query_tren_harian(con, filters: Filters | None = None):
 
 
 def query_masuk_vs_selesai(con, filters: Filters | None = None):
-    """[RENCANA 3] Perbandingan laporan masuk vs selesai per bulan.
-
-    Catatan: 'selesai' dihitung dari laporan yang dibuat dalam filter dan
-    ditutup (Closed) sebelum akhir TAHUN_DATA, dikelompokkan menurut bulan
-    ClosedDate. Tulis penjelasan ini di caption grafik.
-    """
+    """[RENCANA 3] Perbandingan laporan masuk vs selesai per bulan."""
     return _run(con, """
         SELECT bulan,
                COALESCE(masuk, 0)   AS masuk,
@@ -389,7 +381,7 @@ def query_pola_hari(con, filters: Filters | None = None):
 
 
 def query_pola_jam(con, filters: Filters | None = None):
-    """[RENCANA 3] Tambahan: pola laporan per jam (opsional, di luar proposal)."""
+    """[RENCANA 3] Tambahan: pola laporan per jam."""
     return _run(con, """
         SELECT HOUR(CreatedDate) AS jam, COUNT(*) AS total_laporan
         FROM f GROUP BY 1 ORDER BY 1
@@ -412,8 +404,6 @@ def query_tren_top_kategori(con, filters: Filters | None = None, n: int = 5):
 
 # ===========================================================================
 # [RENCANA 4] TAB 2 - ANALISIS DISTRIBUSI & ANOMALI
-# Top 10 jalan, donut kategori, stacked bar kategori x status,
-# kategori per jalan, durasi penyelesaian, anomali
 # ===========================================================================
 def query_top_10_jalan(con, filters: Filters | None = None, n: int = 10):
     """[RENCANA 4] Bar chart Top 10 jalan (jalan 'Unknown' tidak diperingkat)."""
@@ -548,7 +538,6 @@ def query_anomali_harian(con, filters: Filters | None = None,
 
 # ===========================================================================
 # [RENCANA 5] TAB 3 - PETA WILAYAH / SPASIAL
-# Peta persebaran lat/long, distribusi wilayah administratif, hotspot
 # ===========================================================================
 def query_peta_grid(con, filters: Filters | None = None, desimal: int = 2):
     """[RENCANA 5] Density map: agregasi grid (2 desimal ~ 1 km)."""
@@ -576,10 +565,7 @@ def query_peta_sampel(con, filters: Filters | None = None, n: int = 20000):
 
 def query_distribusi_wilayah(con, filters: Filters | None = None,
                              sertakan_unknown: bool = True):
-    """[RENCANA 5] Distribusi per wilayah (NC): jumlah, completion rate, centroid.
-
-    Completion rate di sini memakai penyebut Closed + Open, sama dengan KPI.
-    """
+    """[RENCANA 5] Distribusi per wilayah (NC): jumlah, completion rate, centroid."""
     cond = "" if sertakan_unknown else "WHERE nc_name <> 'Unknown'"
     return _run(con, f"""
         SELECT nc_name AS wilayah,
@@ -633,7 +619,6 @@ def query_hotspot(con, filters: Filters | None = None, n: int = 20,
 
 # ===========================================================================
 # [RENCANA 6] TAB 4 - TABEL DATA DETAIL (dibatasi + pagination)
-# Nomor laporan, tanggal, jalan, jenis, status, departemen, tanggal selesai
 # ===========================================================================
 def query_tabel_detail(con, filters: Filters | None = None,
                        limit: int = 100, offset: int = 0):
@@ -659,7 +644,6 @@ def query_jumlah_baris(con, filters: Filters | None = None) -> int:
 
 # ===========================================================================
 # [PENDUKUNG] PEMERIKSAAN KUALITAS DATA (untuk dokumentasi cleaning)
-# Tidak tampil di dashboard utama; dipakai untuk laporan / lampiran.
 # ===========================================================================
 def query_kualitas_data(con):
     return _run(con, """
