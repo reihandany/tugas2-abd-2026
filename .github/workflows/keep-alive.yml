@@ -1,13 +1,36 @@
-name: Keep Render Alive
+name: CI & Keep Render Alive
 
 on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
   schedule:
     - cron: '*/10 * * * *'
   workflow_dispatch:
 
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    if: github.event_name != 'schedule'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install ruff
+        run: pip install ruff
+
+      - name: Lint with ruff
+        run: ruff check src app.py --select=E9,F63,F7,F82
+
   ping:
     runs-on: ubuntu-latest
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     steps:
       - name: Ping Render URL
         run: curl -sS -L -o /dev/null -w "Status: %{http_code}\n" https://tugas2-abd-2026.onrender.com/
