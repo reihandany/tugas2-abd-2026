@@ -10,4 +10,4 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Ping Render URL
-        run: curl -sS -I https://tugas2-abd-2026.onrender.com/
+        run: curl -sS -L -o /dev/null -w "Status: %{http_code}\n" https://tugas2-abd-2026.onrender.com/
