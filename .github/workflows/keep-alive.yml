@@ -13,6 +13,7 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     if: github.event_name != 'schedule'
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -31,7 +32,13 @@ jobs:
   ping:
     runs-on: ubuntu-latest
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+
     steps:
       - name: Ping Render URL
         run: |
-          curl -sS -L --max-time 120 -o /dev/null -w "Status: %{http_code}\n" https://tugas2-abd-2026.onrender.com/
+          echo "Starting Render ping..."
+          curl -f -sS -L --max-time 120 \
+            -o /dev/null \
+            -w "HTTP Status: %{http_code}\n" \
+            https://tugas2-abd-2026.onrender.com/
+          echo "Ping completed!"
