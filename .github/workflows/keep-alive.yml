@@ -2,11 +2,11 @@ name: CI & Keep Render Alive
 
 on:
   push:
-    branches: [ "main" ]
+    branches: ["main"]
   pull_request:
-    branches: [ "main" ]
+    branches: ["main"]
   schedule:
-    - cron: '*/10 * * * *'
+    - cron: "*/10 * * * *"
   workflow_dispatch:
 
 jobs:
@@ -33,4 +33,5 @@ jobs:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     steps:
       - name: Ping Render URL
-        run: curl -sS -L -o /dev/null -w "Status: %{http_code}\n" https://tugas2-abd-2026.onrender.com/
+        run: |
+          curl -sS -L --max-time 120 -o /dev/null -w "Status: %{http_code}\n" https://tugas2-abd-2026.onrender.com/
