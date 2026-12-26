@@ -9,7 +9,7 @@ model = joblib.load(MODEL_PATH)
 print("=" * 60)
 print("DECISION TREE CLASSIFICATION - EXTERNAL TESTING")
 print("=" * 60)
-
+# fk
 
 # 2. DATA TESTING EKSTERNAL
 test_data = [
