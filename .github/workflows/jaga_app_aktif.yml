@@ -1,14 +1,13 @@
 name: Jaga Dashboard Tetap Aktif
 
-# Streamlit Community Cloud menidurkan aplikasi setelah sekitar 12 jam tanpa pengunjung.
-# Workflow ini membuka dashboard dengan browser headless setiap 6 jam (lebih rapat dari 12 jam
-# karena jadwal GitHub bisa terlambat), dan membangunkannya jika sedang tidur.
+# Workflow ini membuka dashboard dengan browser headless setiap 5 menit
+# dan membangunkannya jika sedang tidur.
 # Isi URL dashboard di Settings → Secrets and variables → Actions → Variables: STREAMLIT_URL.
 # Langkah lengkap: docs/tutorial_deploy.md, Langkah 8.
 
 on:
   schedule:
-    - cron: "17 */6 * * *"      # menit 17 setiap 6 jam (UTC); hindari menit 0 yang paling padat
+    - cron: "*/5 * * * *"       # setiap 5 menit (UTC)
   workflow_dispatch:            # tombol "Run workflow" untuk uji manual
 
 jobs:
