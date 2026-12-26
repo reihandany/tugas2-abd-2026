@@ -168,4 +168,5 @@ Dengan strategi tersebut, dashboard diharapkan tetap responsif ketika pengguna m
 |-------------|-------------------------------------|
 | Mahasiswa 1 | Desain arsitektur, data pipeline, dan integrasi Dockerfile |
 | Mahasiswa 2 | Penyusunan kueri analitik DuckDB dan optimasi partisi Parquet |
-| Mahasiswa 1 & 2 | Desain antarmuka Streamlit, visualisasi Plotly, dan deployment ke HF Spaces |
+| Mahasiswa 1 & 2 | Desain antarmuka Streamlit, visualisasi Plotly, dan deployment ke Render |
+

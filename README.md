@@ -140,6 +140,7 @@ docker run -p 8501:8501 bigdata-dashboard
 
 Wajib diisi oleh seluruh kelompok:
 - **Apakah menggunakan AI (ChatGPT / Claude / GitHub Copilot / LLM lain)?** [Ya]
-- **Jika Ya, sebutkan alat yang digunakan:** [Sebutkan alat]
-- **Komponen mana yang dibantu AI:** [saran kueri SQL window function, pembuatan dashboard, pembuatan CSS layout]
+
+- **Jika Ya, sebutkan alat yang digunakan:** [Gemini, ChatGPT]
+- **Komponen mana yang dibantu AI:** [pembuatan chart pada dashboard, pembuatan CSS layout]
 - **Komitmen Tim:** Seluruh anggota tim memahami sepenuhnya kode yang diserahkan dan bertanggung jawab penuh atas integritas serta fungsionalitas aplikasi saat evaluasi/presentasi.
