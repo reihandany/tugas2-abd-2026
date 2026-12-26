@@ -9,9 +9,10 @@ Struktur mengikuti Bagian 5 proposal:
 Semua data diambil dari src/queries.py (DuckDB -> Polars).
 Jalankan: streamlit run app.py
 
-Versi ini menambahkan UX loading:
+Versi ini menambahkan UX loading & insight otomatis:
 - Loading screen saat koneksi pertama ke Hugging Face (DuckDB + opsi filter)
-- Skeleton shimmer untuk KPI, grafik, peta, dan tabel selama query berjalan
+- Pre-render skeleton shimmer untuk seluruh grafik, peta, tabel, dan insight agar bisa langsung di-scroll
+- Kotak insight dinamis di bawah setiap grafik sesuai filter aktif
 """
 
 from __future__ import annotations
@@ -201,6 +202,21 @@ def icon_caption(icon_name: str, text: str):
     )
 
 
+def render_insight(html_text: str):
+    """Tampilkan kotak insight dinamis di bawah grafik."""
+    st.markdown(
+        f"""
+        <div class="apple-insight-box">
+            <span class="apple-insight-icon">
+                <span class="apple-svg-icon icon-info"></span>
+            </span>
+            <div><strong>Insight:</strong> {html_text}</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
 def render_hero_kpi_card(
     icon_name: str,
     label: str,
@@ -376,6 +392,28 @@ def skeleton_table_html(tinggi: int = 420, baris: int = 9) -> str:
         '<div class="sk sk-title"></div>'
         f"{rows}</div>"
     )
+
+
+def skeleton_insight_html() -> str:
+    """Placeholder kotak insight di bawah grafik."""
+    return '<div class="sk sk-insight"></div>'
+
+
+def siapkan_slot_grafik(icon_name: str, title: str, jenis: str = "chart", tinggi: int = 360):
+    """Render judul + skeleton grafik + skeleton insight langsung agar bisa di-scroll."""
+    section_header(icon_name, title)
+    ph_chart = st.empty()
+    ph_insight = st.empty()
+
+    if jenis == "map":
+        ph_chart.markdown(skeleton_map_html(tinggi), unsafe_allow_html=True)
+    elif jenis == "table":
+        ph_chart.markdown(skeleton_table_html(tinggi), unsafe_allow_html=True)
+    else:
+        ph_chart.markdown(skeleton_chart_html(tinggi), unsafe_allow_html=True)
+
+    ph_insight.markdown(skeleton_insight_html(), unsafe_allow_html=True)
+    return ph_chart, ph_insight
 
 
 def skeleton_kpi_html() -> str:
@@ -614,6 +652,42 @@ hr { border-color: var(--line) !important; }
 }
 .apple-caption-icon { display: inline-flex; align-items: center; flex-shrink: 0; }
 .apple-caption-icon .apple-svg-icon { width: 20px; height: 20px; color: var(--primary); }
+
+/* ---------- Kartu insight otomatis di bawah grafik ---------- */
+.apple-insight-box {
+    display: flex;
+    align-items: flex-start;
+    gap: 11px;
+    background: linear-gradient(180deg, #F8FBFF 0%, #EFF6FF 100%);
+    border: 1px solid var(--line-strong);
+    border-left: 4px solid var(--primary);
+    border-radius: 14px;
+    padding: 0.78rem 1rem;
+    margin: -0.65rem 0 1.55rem 0;
+    box-shadow: 0 3px 10px rgba(0, 102, 204, 0.05);
+    font-size: 0.88rem;
+    line-height: 1.48;
+    color: var(--obsidian);
+}
+.apple-insight-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 7px;
+    background: var(--badge);
+    flex-shrink: 0;
+    margin-top: 1px;
+}
+.apple-insight-icon .apple-svg-icon {
+    width: 14px;
+    height: 14px;
+    color: #FFFFFF;
+}
+.apple-insight-box b {
+    color: var(--primary-deep);
+}
 
 /* ---------- [RENCANA 1] KPI BENTO: 1 HERO BESAR + 5 COMPACT KECIL ---------- */
 .apple-kpi-hero {
@@ -1182,6 +1256,11 @@ label[data-baseweb="radio"] > div:first-child { border-color: #94A3B8 !important
 .sk-w2 { flex: 2; }
 .sk-w3 { flex: 1; }
 .sk-line { height: 12px; border-radius: 6px; }
+.sk-insight {
+    height: 46px;
+    border-radius: 14px;
+    margin: -0.65rem 0 1.55rem 0;
+}
 
 .sk-kpi-grid {
     display: grid;
@@ -1797,201 +1876,142 @@ tab1, tab2, tab3, tab_klasifikasi, tab4 = st.tabs(
 # [RENCANA 3] Tab 1 - Tren temporal (1 kolom tersusun ke bawah)
 # ---------------------------------------------------------------------------
 with tab1:
-    section_header("trending-up", "Laporan per bulan")
+    # 1. Tampilkan SEMUA judul + skeleton di awal (bisa langsung di-scroll sampai bawah)
+    ph_b_chart, ph_b_ins = siapkan_slot_grafik("trending-up", "Laporan per bulan", "chart", 360)
+    ph_ms_chart, ph_ms_ins = siapkan_slot_grafik("bar-chart", "Laporan masuk vs selesai", "chart", 360)
+    ph_h_chart, ph_h_ins = siapkan_slot_grafik("activity", "Tren harian dan moving average", "chart", 360)
+    ph_ph_chart, ph_ph_ins = siapkan_slot_grafik("calendar", "Pola per hari", "chart", 360)
 
-    def fig_bulanan(d):
-        fig = px.line(
-            d,
-            x="bulan",
-            y="total_laporan",
-            markers=True,
-            color_discrete_sequence=[PRIMARY_BLUE],
+    # 2. Isi satu per satu saat query selesai
+    df_bulanan = _run_cached("query_tren_bulanan", f)
+    with ph_b_chart.container():
+        def fig_bulanan(d):
+            fig = px.line(
+                d, x="bulan", y="total_laporan", markers=True,
+                color_discrete_sequence=[PRIMARY_BLUE],
+            )
+            fig.update_traces(
+                line=dict(width=2.6, color=PRIMARY_BLUE),
+                marker=dict(size=7, color=PRIMARY_BLUE, line=dict(width=1.8, color="#FFFFFF")),
+                fill="tozeroy", fillcolor="rgba(0, 102, 204, 0.08)",
+            )
+            return fig
+        tampil(
+            df_bulanan, fig_bulanan, tinggi=360,
+            x="Bulan", y="Jumlah laporan", judul="Tren laporan per bulan",
         )
-        fig.update_traces(
-            line=dict(width=2.6, color=PRIMARY_BLUE),
-            marker=dict(size=7, color=PRIMARY_BLUE, line=dict(width=1.8, color="#FFFFFF")),
-            fill="tozeroy",
-            fillcolor="rgba(0, 102, 204, 0.08)",
+    if not df_bulanan.is_empty():
+        d_b = df_bulanan.to_pandas()
+        top_b = d_b.loc[d_b["total_laporan"].idxmax()]
+        low_b = d_b.loc[d_b["total_laporan"].idxmin()]
+        with ph_b_ins.container():
+            render_insight(
+                f"Laporan terbanyak terjadi pada bulan <b>{pd.to_datetime(top_b['bulan']).strftime('%B %Y')}</b> "
+                f"({int(top_b['total_laporan']):,} laporan), sedangkan terendah pada "
+                f"<b>{pd.to_datetime(low_b['bulan']).strftime('%B %Y')}</b> "
+                f"({int(low_b['total_laporan']):,} laporan)."
+            )
+    else:
+        ph_b_ins.empty()
+
+    df_ms = _run_cached("query_masuk_vs_selesai", f)
+    with ph_ms_chart.container():
+        def fig_masuk_selesai(d):
+            fig = go.Figure()
+            fig.add_bar(x=d["bulan"], y=d["masuk"], name="Masuk", marker_color=DEEP_BLUE)
+            fig.add_bar(x=d["bulan"], y=d["selesai"], name="Selesai", marker_color=SOFT_BLUE)
+            fig.update_layout(barmode="group", bargap=0.22)
+            return fig
+        tampil(
+            df_ms, fig_masuk_selesai, tinggi=360,
+            x="Bulan", y="Jumlah laporan", judul="Perbandingan laporan masuk vs selesai",
         )
-        return fig
+    if not df_ms.is_empty():
+        d_ms = df_ms.to_pandas()
+        d_ms["selisih"] = d_ms["masuk"] - d_ms["selesai"]
+        total_masuk = int(d_ms["masuk"].sum())
+        total_selesai = int(d_ms["selesai"].sum())
+        rasio = (total_selesai / total_masuk * 100) if total_masuk > 0 else 0.0
+        gap_b = d_ms.loc[d_ms["selisih"].idxmax()]
+        with ph_ms_ins.container():
+            render_insight(
+                f"Total <b>{total_selesai:,}</b> laporan selesai dari <b>{total_masuk:,}</b> laporan masuk "
+                f"(rasio <b>{rasio:.1f}%</b>). Selisih antrean masuk vs selesai terbesar ada di bulan "
+                f"<b>{pd.to_datetime(gap_b['bulan']).strftime('%B %Y')}</b> ({int(gap_b['selisih']):,} laporan)."
+            )
+            icon_caption(
+                "info", "Selesai = laporan Closed dalam filter, menurut bulan ClosedDate."
+            )
+    else:
+        ph_ms_ins.empty()
 
-    tampil(
-        run("query_tren_bulanan", f),
-        fig_bulanan,
-        tinggi=360,
-        x="Bulan",
-        y="Jumlah laporan",
-        judul="Tren laporan per bulan",
-    )
-
-    section_header("bar-chart", "Laporan masuk vs selesai")
-
-    def fig_masuk_selesai(d):
-        fig = go.Figure()
-        fig.add_bar(x=d["bulan"], y=d["masuk"], name="Masuk", marker_color=DEEP_BLUE)
-        fig.add_bar(x=d["bulan"], y=d["selesai"], name="Selesai", marker_color=SOFT_BLUE)
-        fig.update_layout(barmode="group", bargap=0.22)
-        return fig
-
-    tampil(
-        run("query_masuk_vs_selesai", f),
-        fig_masuk_selesai,
-        tinggi=360,
-        x="Bulan",
-        y="Jumlah laporan",
-        judul="Perbandingan laporan masuk vs selesai",
-    )
-    icon_caption(
-        "info", "Selesai = laporan Closed dalam filter, menurut bulan ClosedDate."
-    )
-
-    section_header("activity", "Tren harian dan moving average")
-
-    def fig_harian(d):
-        fig = go.Figure()
-        fig.add_scatter(
-            x=d["tanggal"],
-            y=d["total_laporan"],
-            mode="lines",
-            name="Harian",
-            line=dict(color=ICE_BLUE, width=1),
+    df_harian = _run_cached("query_tren_harian", f)
+    with ph_h_chart.container():
+        def fig_harian(d):
+            fig = go.Figure()
+            fig.add_scatter(
+                x=d["tanggal"], y=d["total_laporan"], mode="lines",
+                name="Harian", line=dict(color=ICE_BLUE, width=1),
+            )
+            fig.add_scatter(
+                x=d["tanggal"], y=d["ma_7"], mode="lines",
+                name="MA 7 hari", line=dict(color=SKY_BLUE, width=2.2),
+            )
+            fig.add_scatter(
+                x=d["tanggal"], y=d["ma_30"], mode="lines",
+                name="MA 30 hari", line=dict(color=DEEP_BLUE, width=2.8),
+            )
+            fig.update_xaxes(hoverformat="%A, %b %-d, %Y")
+            fig.update_layout(hovermode="x unified")
+            return fig
+        tampil(
+            df_harian, fig_harian, tinggi=360,
+            x="Tanggal", y="Jumlah laporan per hari", judul="Tren harian dan moving average",
         )
-        fig.add_scatter(
-            x=d["tanggal"],
-            y=d["ma_7"],
-            mode="lines",
-            name="MA 7 hari",
-            line=dict(color=SKY_BLUE, width=2.2),
-        )
-        fig.add_scatter(
-            x=d["tanggal"],
-            y=d["ma_30"],
-            mode="lines",
-            name="MA 30 hari",
-            line=dict(color=DEEP_BLUE, width=2.8),
-        )
-        fig.update_xaxes(hoverformat="%A, %b %-d, %Y")
-        fig.update_layout(hovermode="x unified")
-        return fig
+    if not df_harian.is_empty():
+        d_h = df_harian.to_pandas()
+        top_h = d_h.loc[d_h["total_laporan"].idxmax()]
+        rata_h = d_h["total_laporan"].mean()
+        with ph_h_ins.container():
+            render_insight(
+                f"Rata-rata masuk <b>{rata_h:,.0f} laporan/hari</b>. Lonjakan harian tertinggi terjadi pada "
+                f"<b>{pd.to_datetime(top_h['tanggal']).strftime('%d/%m/%Y')}</b> dengan "
+                f"<b>{int(top_h['total_laporan']):,} laporan</b>."
+            )
+    else:
+        ph_h_ins.empty()
 
-    tampil(
-        run("query_tren_harian", f),
-        fig_harian,
-        tinggi=360,
-        x="Tanggal",
-        y="Jumlah laporan per hari",
-        judul="Tren harian dan moving average",
-    )
-
-    section_header("calendar", "Pola per hari")
-    tampil(
-        run("query_pola_hari", f),
-        lambda d: px.bar(
-            d, x="hari", y="total_laporan", color_discrete_sequence=[PRIMARY_BLUE]
-        ),
-        tinggi=360,
-        x="Hari",
-        y="Jumlah laporan",
-        judul="Pola jumlah laporan per hari",
-    )
+    df_hari = _run_cached("query_pola_hari", f)
+    with ph_ph_chart.container():
+        tampil(
+            df_hari,
+            lambda d: px.bar(
+                d, x="hari", y="total_laporan", color_discrete_sequence=[PRIMARY_BLUE]
+            ),
+            tinggi=360, x="Hari", y="Jumlah laporan", judul="Pola jumlah laporan per hari",
+        )
+    if not df_hari.is_empty():
+        d_ph = df_hari.to_pandas()
+        top_ph = d_ph.loc[d_ph["total_laporan"].idxmax()]
+        low_ph = d_ph.loc[d_ph["total_laporan"].idxmin()]
+        with ph_ph_ins.container():
+            render_insight(
+                f"Hari paling sibuk adalah <b>{html.escape(str(top_ph['hari']))}</b> "
+                f"({int(top_ph['total_laporan']):,} laporan), sedangkan paling sepi adalah "
+                f"<b>{html.escape(str(low_ph['hari']))}</b> ({int(low_ph['total_laporan']):,} laporan)."
+            )
+    else:
+        ph_ph_ins.empty()
 
 # ---------------------------------------------------------------------------
 # [RENCANA 4] Tab 2 - Distribusi (1 kolom tersusun ke bawah)
 # ---------------------------------------------------------------------------
 with tab2:
-    section_header("map-pin", "10 jalan dengan laporan terbanyak")
-    tampil(
-        run("query_top_10_jalan", f),
-        lambda d: px.bar(
-            d.sort_values("total_laporan"),
-            x="total_laporan",
-            y="nama_jalan",
-            orientation="h",
-            color_discrete_sequence=[PRIMARY_BLUE],
-        ),
-        tinggi=380,
-        x="Jumlah laporan",
-        y="Nama jalan",
-        judul="10 jalan dengan laporan terbanyak",
-    )
-
-    section_header("pie-chart", "Distribusi kategori")
-
-    def fig_donut(d):
-        fig = px.pie(
-            d,
-            names="kategori",
-            values="total_laporan",
-            hole=0.58,
-            color_discrete_sequence=MONOCHROME,
-            color_discrete_map={"Others": PALE_BLUE},
-        )
-        fig.update_traces(marker=dict(line=dict(color="#FFFFFF", width=2)))
-        return fig
-
-    tampil(
-        run("query_kategori_donut", f),
-        fig_donut,
-        tinggi=380,
-        legend="Kategori",
-        judul="Distribusi kategori pengaduan",
-    )
-
-    section_header("stacked-bar", "Kategori berdasarkan status")
-
-    def fig_kat_status(d):
-        fig = px.bar(
-            d,
-            x="total_laporan",
-            y="kategori",
-            color="status_group",
-            orientation="h",
-            color_discrete_map=STATUS_COLORS,
-        )
-        fig.update_yaxes(categoryorder="total ascending")
-        return fig
-
-    tampil(
-        run("query_kategori_status", f),
-        fig_kat_status,
-        tinggi=400,
-        x="Jumlah laporan",
-        y="Kategori",
-        legend="Status",
-        judul="Distribusi kategori berdasarkan status",
-    )
-
-    section_header("grid", "Kategori pengaduan pada 10 jalan teratas")
-
-    def fig_treemap(d):
-        fig = px.treemap(
-            d,
-            path=["nama_jalan", "kategori"],
-            values="total_laporan",
-            color="total_laporan",
-            color_continuous_scale=[PALE_BLUE, SKY_BLUE, DEEP_BLUE],
-        )
-        fig.update_traces(
-            marker=dict(line=dict(width=2, color="#FFFFFF")),
-            texttemplate=(
-                "<b>%{label}</b><br>"
-                "<span style='font-size:16px'>%{value:,} laporan</span><br>"
-                "<span style='font-size:14px'>%{percentParent:.1%} dari jalan ini • %{percentRoot:.1%} total</span>"
-            ),
-            textposition="middle center",
-            textfont=dict(color="#FFFFFF", size=20),
-            insidetextfont=dict(color="#FFFFFF", size=20),
-            pathbar=dict(textfont=dict(size=14)),
-        )
-        fig.update_coloraxes(showscale=False)
-        return fig
-
-    tampil(
-        run("query_kategori_per_jalan", f),
-        fig_treemap,
-        tinggi=420,
-        judul="Komposisi kategori pada 10 jalan teratas",
-    )
+    # 1. Pre-render semua skeleton di awal
+    ph_j_chart, ph_j_ins = siapkan_slot_grafik("map-pin", "10 jalan dengan laporan terbanyak", "chart", 380)
+    ph_dn_chart, ph_dn_ins = siapkan_slot_grafik("pie-chart", "Distribusi kategori", "chart", 380)
+    ph_ks_chart, ph_ks_ins = siapkan_slot_grafik("stacked-bar", "Kategori berdasarkan status", "chart", 400)
+    ph_tm_chart, ph_tm_ins = siapkan_slot_grafik("grid", "Kategori pengaduan pada 10 jalan teratas", "chart", 420)
 
     section_header("timer", "Waktu penyelesaian")
     field_label("filter", "Kelompokkan durasi berdasarkan:")
@@ -2001,32 +2021,168 @@ with tab2:
         horizontal=True,
         label_visibility="collapsed",
     )
+    ph_dr_chart = st.empty()
+    ph_dr_ins = st.empty()
+    ph_dr_chart.markdown(skeleton_chart_html(400), unsafe_allow_html=True)
+    ph_dr_ins.markdown(skeleton_insight_html(), unsafe_allow_html=True)
+
+    # 2. Isi data satu per satu
+    df_jalan = _run_cached("query_top_10_jalan", f)
+    with ph_j_chart.container():
+        tampil(
+            df_jalan,
+            lambda d: px.bar(
+                d.sort_values("total_laporan"), x="total_laporan", y="nama_jalan",
+                orientation="h", color_discrete_sequence=[PRIMARY_BLUE],
+            ),
+            tinggi=380, x="Jumlah laporan", y="Nama jalan", judul="10 jalan dengan laporan terbanyak",
+        )
+    if not df_jalan.is_empty():
+        top_j = df_jalan.row(0, named=True)
+        with ph_j_ins.container():
+            render_insight(
+                f"Jalan dengan jumlah pengaduan tertinggi adalah <b>{html.escape(str(top_j['nama_jalan']))}</b> "
+                f"dengan <b>{int(top_j['total_laporan']):,} laporan</b>."
+            )
+    else:
+        ph_j_ins.empty()
+
+    df_donut = _run_cached("query_kategori_donut", f)
+    with ph_dn_chart.container():
+        def fig_donut(d):
+            fig = px.pie(
+                d, names="kategori", values="total_laporan", hole=0.58,
+                color_discrete_sequence=MONOCHROME, color_discrete_map={"Others": PALE_BLUE},
+            )
+            fig.update_traces(marker=dict(line=dict(color="#FFFFFF", width=2)))
+            return fig
+        tampil(
+            df_donut, fig_donut, tinggi=380,
+            legend="Kategori", judul="Distribusi kategori pengaduan",
+        )
+    if not df_donut.is_empty():
+        d_dn = df_donut.to_pandas()
+        total_dn = d_dn["total_laporan"].sum()
+        d_dn_utama = d_dn[d_dn["kategori"] != "Others"]
+        if not d_dn_utama.empty and total_dn > 0:
+            top_k = d_dn_utama.loc[d_dn_utama["total_laporan"].idxmax()]
+            pct_k = (
+                float(top_k["persentase"])
+                if "persentase" in d_dn_utama.columns
+                else (float(top_k["total_laporan"]) / float(total_dn)) * 100
+            )
+            with ph_dn_ins.container():
+                render_insight(
+                    f"Kategori terbesar adalah <b>{html.escape(str(top_k['kategori']))}</b> "
+                    f"sebanyak <b>{int(top_k['total_laporan']):,} laporan</b> "
+                    f"(<b>{pct_k:.2f}%</b> dari total sesuai filter)."
+                )
+        else:
+            ph_dn_ins.empty()
+    else:
+        ph_dn_ins.empty()
+
+    df_ks = _run_cached("query_kategori_status", f)
+    with ph_ks_chart.container():
+        def fig_kat_status(d):
+            fig = px.bar(
+                d, x="total_laporan", y="kategori", color="status_group",
+                orientation="h", color_discrete_map=STATUS_COLORS,
+            )
+            fig.update_yaxes(categoryorder="total ascending")
+            return fig
+        tampil(
+            df_ks, fig_kat_status, tinggi=400,
+            x="Jumlah laporan", y="Kategori", legend="Status",
+            judul="Distribusi kategori berdasarkan status",
+        )
+    if not df_ks.is_empty():
+        d_ks = df_ks.to_pandas()
+        d_open = d_ks[d_ks["status_group"] == "Open"]
+        if not d_open.empty:
+            top_o = d_open.loc[d_open["total_laporan"].idxmax()]
+            with ph_ks_ins.container():
+                render_insight(
+                    f"Kategori dengan laporan berstatus <b>Open</b> terbanyak adalah "
+                    f"<b>{html.escape(str(top_o['kategori']))}</b> "
+                    f"({int(top_o['total_laporan']):,} laporan belum selesai)."
+                )
+        else:
+            ph_ks_ins.empty()
+    else:
+        ph_ks_ins.empty()
+
+    df_tm = _run_cached("query_kategori_per_jalan", f)
+    with ph_tm_chart.container():
+        def fig_treemap(d):
+            fig = px.treemap(
+                d, path=["nama_jalan", "kategori"], values="total_laporan",
+                color="total_laporan", color_continuous_scale=[PALE_BLUE, SKY_BLUE, DEEP_BLUE],
+            )
+            fig.update_traces(
+                marker=dict(line=dict(width=2, color="#FFFFFF")),
+                texttemplate=(
+                    "<b>%{label}</b><br>"
+                    "<span style='font-size:16px'>%{value:,} laporan</span><br>"
+                    "<span style='font-size:14px'>%{percentParent:.1%} dari jalan ini • %{percentRoot:.1%} total</span>"
+                ),
+                textposition="middle center",
+                textfont=dict(color="#FFFFFF", size=20),
+                insidetextfont=dict(color="#FFFFFF", size=20),
+                pathbar=dict(textfont=dict(size=14)),
+            )
+            fig.update_coloraxes(showscale=False)
+            return fig
+        tampil(
+            df_tm, fig_treemap, tinggi=420,
+            judul="Komposisi kategori pada 10 jalan teratas",
+        )
+    if not df_tm.is_empty():
+        d_tm = df_tm.to_pandas()
+        top_tm = d_tm.loc[d_tm["total_laporan"].idxmax()]
+        with ph_tm_ins.container():
+            render_insight(
+                f"Kombinasi paling dominan adalah <b>{html.escape(str(top_tm['kategori']))}</b> di "
+                f"<b>{html.escape(str(top_tm['nama_jalan']))}</b> "
+                f"({int(top_tm['total_laporan']):,} laporan)."
+            )
+    else:
+        ph_tm_ins.empty()
+
     if dimensi == "Kategori":
-        df_durasi = run("query_durasi_per_kategori", f).head(15)
+        df_durasi = _run_cached("query_durasi_per_kategori", f).head(15)
         sumbu = "kategori"
         judul_durasi = "Rata-rata waktu penyelesaian per kategori"
     else:
-        df_durasi = run("query_durasi_per_owner", f)
+        df_durasi = _run_cached("query_durasi_per_owner", f)
         sumbu = "departemen"
         judul_durasi = "Rata-rata waktu penyelesaian per departemen"
-    tampil(
-        df_durasi,
-        lambda d: px.bar(
-            d.sort_values("rata_rata_hari"),
-            x="rata_rata_hari",
-            y=sumbu,
-            orientation="h",
-            color_discrete_sequence=[PRIMARY_BLUE],
-            hover_data=["median_hari", "n_selesai"],
-        ),
-        tinggi=400,
-        x="Rata-rata waktu penyelesaian (hari)",
-        y=dimensi,
-        judul=judul_durasi,
-    )
-    icon_caption(
-        "info", "Rata-rata hari dari dibuat hingga ditutup, hanya laporan Closed."
-    )
+    with ph_dr_chart.container():
+        tampil(
+            df_durasi,
+            lambda d: px.bar(
+                d.sort_values("rata_rata_hari"), x="rata_rata_hari", y=sumbu,
+                orientation="h", color_discrete_sequence=[PRIMARY_BLUE],
+                hover_data=["median_hari", "n_selesai"],
+            ),
+            tinggi=400, x="Rata-rata waktu penyelesaian (hari)", y=dimensi, judul=judul_durasi,
+        )
+    if not df_durasi.is_empty():
+        d_dr = df_durasi.to_pandas()
+        paling_lama = d_dr.loc[d_dr["rata_rata_hari"].idxmax()]
+        paling_cepat = d_dr.loc[d_dr["rata_rata_hari"].idxmin()]
+        with ph_dr_ins.container():
+            render_insight(
+                f"Rata-rata penyelesaian paling lama pada <b>{html.escape(str(paling_lama[sumbu]))}</b> "
+                f"(<b>{float(paling_lama['rata_rata_hari']):.2f} hari</b>), sedangkan paling cepat pada "
+                f"<b>{html.escape(str(paling_cepat[sumbu]))}</b> "
+                f"(<b>{float(paling_cepat['rata_rata_hari']):.2f} hari</b>)."
+            )
+            icon_caption(
+                "info", "Rata-rata hari dari dibuat hingga ditutup, hanya laporan Closed."
+            )
+    else:
+        ph_dr_ins.empty()
 
 # ---------------------------------------------------------------------------
 # [RENCANA 5] Tab 3 - Peta (Light, 1 kolom ke bawah)
@@ -2154,31 +2310,55 @@ def render_peta_geospasial(active_filters: q.Filters):
 
 with tab3:
     section_header("map", "Peta Persebaran Pengaduan Geospasial")
-    render_peta_geospasial(f)
+    ph_peta = st.empty()
+    ph_peta.markdown(skeleton_map_html(520), unsafe_allow_html=True)
 
-    section_header("compass", "Wilayah dengan laporan terbanyak")
-    tampil(
-        run("query_distribusi_wilayah", f, sertakan_unknown=False).head(15),
-        lambda d: px.bar(
-            d.sort_values("total_laporan"),
-            x="total_laporan",
-            y="wilayah",
-            orientation="h",
-            color_discrete_sequence=[PRIMARY_BLUE],
-            hover_data=["completion_rate_pct"],
-        ),
-        tinggi=420,
-        x="Jumlah laporan",
-        y="Wilayah (Neighborhood Council)",
-        judul="15 wilayah dengan laporan terbanyak",
-    )
+    # Pre-render skeleton wilayah & hotspot agar bisa langsung di-scroll
+    ph_wil_chart, ph_wil_ins = siapkan_slot_grafik("compass", "Wilayah dengan laporan terbanyak", "chart", 420)
+    ph_hot_tbl, ph_hot_ins = siapkan_slot_grafik("target", "Titik dengan konsentrasi tertinggi", "table", 420)
 
-    section_header("target", "Titik dengan konsentrasi tertinggi")
-    df_hot = run("query_hotspot", f)
-    if df_hot.is_empty():
-        st.info("Tidak ada data untuk kombinasi filter ini.")
+    with ph_peta.container():
+        render_peta_geospasial(f)
+
+    df_wil = _run_cached("query_distribusi_wilayah", f, sertakan_unknown=False).head(15)
+    with ph_wil_chart.container():
+        tampil(
+            df_wil,
+            lambda d: px.bar(
+                d.sort_values("total_laporan"), x="total_laporan", y="wilayah",
+                orientation="h", color_discrete_sequence=[PRIMARY_BLUE],
+                hover_data=["completion_rate_pct"],
+            ),
+            tinggi=420, x="Jumlah laporan", y="Wilayah (Neighborhood Council)",
+            judul="15 wilayah dengan laporan terbanyak",
+        )
+    if not df_wil.is_empty():
+        top_w = df_wil.row(0, named=True)
+        with ph_wil_ins.container():
+            render_insight(
+                f"Wilayah dengan pengaduan terbanyak adalah <b>{html.escape(str(top_w['wilayah']))}</b> "
+                f"({int(top_w['total_laporan']):,} laporan, completion rate "
+                f"<b>{float(top_w['completion_rate_pct']):.1f}%</b>)."
+            )
     else:
-        st.dataframe(df_hot, width="stretch", hide_index=True, height=420)
+        ph_wil_ins.empty()
+
+    df_hot = _run_cached("query_hotspot", f)
+    with ph_hot_tbl.container():
+        if df_hot.is_empty():
+            st.info("Tidak ada data untuk kombinasi filter ini.")
+        else:
+            st.dataframe(df_hot, width="stretch", hide_index=True, height=420)
+    if not df_hot.is_empty():
+        top_hs = df_hot.row(0, named=True)
+        with ph_hot_ins.container():
+            render_insight(
+                f"Titik hotspot terpadat berada di koordinat "
+                f"<b>({float(top_hs['lat']):.3f}, {float(top_hs['lon']):.3f})</b> "
+                f"dengan <b>{int(top_hs['total_laporan']):,} laporan</b>."
+            )
+    else:
+        ph_hot_ins.empty()
 
 # ---------------------------------------------------------------------------
 # [FITUR BARU] Tab Klasifikasi - Prediksi Status Laporan (Decision Tree)
