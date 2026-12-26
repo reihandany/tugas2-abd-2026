@@ -1636,14 +1636,18 @@ st.markdown(
 # ---------------------------------------------------------------------------
 # Loading screen: koneksi DuckDB -> Hugging Face + opsi filter
 # ---------------------------------------------------------------------------
+pertama_kali = "sudah_terhubung" not in st.session_state
 boot = st.empty()
-boot.markdown(
-    loader_html(
-        "Menghubungkan ke dataset LA 311",
-        "Membaca data langsung dari Hugging Face, mohon tunggu sebentar.",
-    ),
-    unsafe_allow_html=True,
-)
+if pertama_kali:
+    boot.markdown(
+        loader_html(
+            "Menghubungkan ke dataset LA 311",
+            "Membaca data langsung dari Hugging Face, mohon tunggu sebentar.",
+        )
+        + skeleton_kpi_html()
+        + skeleton_chart_html(360) * 3,
+        unsafe_allow_html=True,
+    )
 try:
     get_con()
     rng = opsi("query_rentang_tanggal").row(0, named=True)
@@ -1655,6 +1659,7 @@ except (FileNotFoundError, ValueError, ConnectionError) as e:
     st.error(str(e))
     st.stop()
 boot.empty()
+st.session_state["sudah_terhubung"] = True
 
 # ---------------------------------------------------------------------------
 # [RENCANA 1] KPI - tempat disiapkan dulu (di atas), diisi setelah filter dibaca
@@ -1794,6 +1799,303 @@ f = q.Filters(
 ACTIVE_FILTERS = f
 
 # ---------------------------------------------------------------------------
+# Pasang tab + SEMUA skeleton sebelum query data dijalankan
+# ---------------------------------------------------------------------------
+tab1, tab2, tab3, tab_klasifikasi, tab4 = st.tabs(
+    ["Tren Temporal", "Distribusi", "Peta Wilayah", "Klasifikasi", "Tabel Data"]
+)
+
+with tab1:
+    # 1. Tampilkan SEMUA judul + skeleton di awal (bisa langsung di-scroll sampai bawah)
+    ph_b_chart, ph_b_ins = siapkan_slot_grafik("trending-up", "Laporan per bulan", "chart", 360)
+    ph_ms_chart, ph_ms_ins = siapkan_slot_grafik("bar-chart", "Laporan masuk vs selesai", "chart", 360)
+    ph_h_chart, ph_h_ins = siapkan_slot_grafik("activity", "Tren harian dan moving average", "chart", 360)
+    ph_ph_chart, ph_ph_ins = siapkan_slot_grafik("calendar", "Pola per hari", "chart", 360)
+
+with tab2:
+    # 1. Pre-render semua skeleton di awal
+    ph_j_chart, ph_j_ins = siapkan_slot_grafik("map-pin", "10 jalan dengan laporan terbanyak", "chart", 380)
+    ph_dn_chart, ph_dn_ins = siapkan_slot_grafik("pie-chart", "Distribusi kategori", "chart", 380)
+    ph_ks_chart, ph_ks_ins = siapkan_slot_grafik("stacked-bar", "Kategori berdasarkan status", "chart", 400)
+    ph_tm_chart, ph_tm_ins = siapkan_slot_grafik("grid", "Kategori pengaduan pada 10 jalan teratas", "chart", 420)
+
+    section_header("timer", "Waktu penyelesaian")
+    field_label("filter", "Kelompokkan durasi berdasarkan:")
+    dimensi = st.radio(
+        "Kelompokkan berdasarkan",
+        ["Kategori", "Departemen"],
+        horizontal=True,
+        label_visibility="collapsed",
+    )
+    ph_dr_chart = st.empty()
+    ph_dr_ins = st.empty()
+    ph_dr_chart.markdown(skeleton_chart_html(400), unsafe_allow_html=True)
+    ph_dr_ins.markdown(skeleton_insight_html(), unsafe_allow_html=True)
+
+with tab3:
+    section_header("map", "Peta Persebaran Pengaduan Geospasial")
+    ph_peta = st.empty()
+    ph_peta.markdown(skeleton_map_html(520), unsafe_allow_html=True)
+
+    # Pre-render skeleton wilayah & hotspot agar bisa langsung di-scroll
+    ph_wil_chart, ph_wil_ins = siapkan_slot_grafik("compass", "Wilayah dengan laporan terbanyak", "chart", 420)
+    ph_hot_tbl, ph_hot_ins = siapkan_slot_grafik("target", "Titik dengan konsentrasi tertinggi", "table", 420)
+
+with tab4:
+    ph_tabel = st.empty()
+    if pertama_kali:
+        ph_tabel.markdown(skeleton_table_html(420), unsafe_allow_html=True)
+
+# ---------------------------------------------------------------------------
+# [FITUR BARU] Tab Klasifikasi - Prediksi Status Laporan (Decision Tree)
+# ---------------------------------------------------------------------------
+OPSI_REQUEST_SOURCE = [
+    "Mobile App",
+    "Call",
+    "Self Service",
+    "Internet",
+    "Driver Self Report",
+    "Email",
+    "Walk-in",
+]
+OPSI_USER_ORG = [
+    "Self Service",
+    "LASAN",
+    "OCB",
+    "BSL",
+    "LADOT",
+    "BSS",
+    "LADBS",
+    "ITA",
+    "RAP",
+]
+OPSI_MOBILE_OS = ["Tidak Ada (None)", "Android", "iOS"]
+OPSI_APC = [
+    "South Los Angeles APC",
+    "Central APC",
+    "West Los Angeles APC",
+    "East Los Angeles APC",
+    "Silver Lake APC",
+    "South Valley APC",
+    "North Valley APC",
+    "Harbor APC",
+]
+OPSI_POLICE_PRECINCT = [
+    "SOUTHWEST",
+    "CENTRAL",
+    "WEST LOS ANGELES",
+    "HOLLENBECK",
+    "NORTHEAST",
+    "77TH STREET",
+    "DEVONSHIRE",
+    "FOOTHILL",
+    "HARBOR",
+    "HOLLYWOOD",
+    "MISSION",
+    "NEWTON",
+    "NORTH HOLLYWOOD",
+    "OLYMPIC",
+    "PACIFIC",
+    "RAMPART",
+    "SOUTHEAST",
+    "TOPANGA",
+    "VAN NUYS",
+    "WEST VALLEY",
+    "WILSHIRE",
+]
+
+with tab_klasifikasi:
+    section_header("cpu", "Prediksi Status Laporan (Decision Tree)")
+    icon_caption(
+        "info",
+        "Masukkan detail laporan pengaduan untuk memprediksi status penanganannya "
+        "beserta probabilitas tiap kelas menggunakan Decision_Tree_Model.pkl.",
+    )
+
+    with st.form("form_klasifikasi"):
+        c1, c2, c3 = st.columns(3, gap="medium")
+
+        with c1:
+            field_label("calendar", "Tanggal & Jam Laporan")
+            tgl_input = st.date_input(
+                "Tanggal Laporan",
+                value=date(2024, 12, 26),
+                format="DD/MM/YYYY",
+                label_visibility="collapsed",
+            )
+            jam_input = st.time_input(
+                "Jam Laporan",
+                value=time(8, 15),
+                label_visibility="collapsed",
+            )
+            field_label("tag", "Kategori Pengaduan")
+            req_type_in = st.selectbox(
+                "RequestType",
+                OPSI_KATEGORI if OPSI_KATEGORI else ["Bulky Items"],
+                label_visibility="collapsed",
+            )
+            field_label("layers", "Sumber Laporan")
+            req_source_in = st.selectbox(
+                "RequestSource",
+                OPSI_REQUEST_SOURCE,
+                label_visibility="collapsed",
+            )
+            field_label("building", "Organisasi Pelapor")
+            user_org_in = st.selectbox(
+                "CreatedByUserOrganization",
+                OPSI_USER_ORG,
+                label_visibility="collapsed",
+            )
+
+        with c2:
+            field_label("activity", "Sistem Operasi Mobile")
+            mobile_os_in = st.selectbox(
+                "MobileOS",
+                OPSI_MOBILE_OS,
+                label_visibility="collapsed",
+            )
+            field_label("check-circle", "Laporan Anonim")
+            anonymous_in = st.selectbox(
+                "Anonymous",
+                ["No", "Yes"],
+                label_visibility="collapsed",
+            )
+            field_label("check-square", "Alamat Terverifikasi")
+            addr_verified_in = st.selectbox(
+                "AddressVerified",
+                ["Yes", "No"],
+                label_visibility="collapsed",
+            )
+            field_label("map-pin", "ZipCode & Council District (CD)")
+            zc1, zc2 = st.columns(2)
+            with zc1:
+                zipcode_in = st.number_input(
+                    "ZipCode", min_value=90000, max_value=99999, value=90001, step=1
+                )
+            with zc2:
+                cd_in = st.number_input(
+                    "CD", min_value=1.0, max_value=15.0, value=9.0, step=1.0
+                )
+
+        with c3:
+            field_label("compass", "Koordinat Lokasi")
+            lc1, lc2 = st.columns(2)
+            with lc1:
+                lat_in = st.number_input(
+                    "Latitude", value=34.0522, format="%.4f", step=0.001
+                )
+            with lc2:
+                lon_in = st.number_input(
+                    "Longitude", value=-118.2437, format="%.4f", step=0.001
+                )
+            field_label("map", "APC (Area Planning Commission)")
+            apc_in = st.selectbox(
+                "APC",
+                OPSI_APC,
+                label_visibility="collapsed",
+            )
+            field_label("building", "Wilayah (Neighborhood Council)")
+            nc_in = st.selectbox(
+                "NCName",
+                OPSI_WILAYAH if OPSI_WILAYAH else ["South Park"],
+                label_visibility="collapsed",
+            )
+            field_label("target", "Police Precinct")
+            precinct_in = st.selectbox(
+                "PolicePrecinct",
+                OPSI_POLICE_PRECINCT,
+                label_visibility="collapsed",
+            )
+
+        submitted = st.form_submit_button(
+            "Prediksi Status Laporan",
+            use_container_width=True,
+        )
+
+    if submitted:
+        waktu_str = jam_input.strftime("%H:%M:%S") if jam_input else "08:15:00"
+        payload = {
+            "CreatedDate": f"{tgl_input.isoformat()} {waktu_str}",
+            "RequestType": req_type_in,
+            "RequestSource": req_source_in,
+            "CreatedByUserOrganization": user_org_in,
+            "MobileOS": None if mobile_os_in == "Tidak Ada (None)" else mobile_os_in,
+            "Anonymous": anonymous_in,
+            "AddressVerified": addr_verified_in,
+            "ZipCode": int(zipcode_in),
+            "Latitude": float(lat_in),
+            "Longitude": float(lon_in),
+            "APC": apc_in,
+            "CD": float(cd_in),
+            "NCName": nc_in,
+            "PolicePrecinct": precinct_in,
+        }
+
+        try:
+            with st.spinner("Menjalankan prediksi dengan model Decision Tree..."):
+                df_pred = q.predict_status(payload)
+        except Exception as err:
+            st.error(f"Gagal menjalankan prediksi: {err}")
+        else:
+            hasil = df_pred.row(0, named=True)
+            pred_status = hasil["Predicted Status"]
+            warna_status = STATUS_COLORS.get(pred_status, PRIMARY_BLUE)
+
+            prob_rows = [
+                {"Status": k.replace(" (%)", ""), "Probabilitas (%)": float(v)}
+                for k, v in hasil.items()
+                if k.endswith("(%)")
+            ]
+            prob_rows.sort(key=lambda r: r["Probabilitas (%)"], reverse=True)
+            top_prob = prob_rows[0]["Probabilitas (%)"] if prob_rows else 0.0
+
+            st.markdown(
+                f"""
+                <div class="pred-card">
+                    <div>
+                        <div class="pred-label">Prediksi Status Laporan</div>
+                        <div class="pred-value" style="color: {warna_status};">
+                            {html.escape(pred_status)}
+                        </div>
+                    </div>
+                    <span class="pred-badge" style="background: {warna_status};">
+                        Keyakinan {top_prob:.2f}%
+                    </span>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+            df_prob = pd.DataFrame(prob_rows).sort_values("Probabilitas (%)")
+            fig_prob = px.bar(
+                df_prob,
+                x="Probabilitas (%)",
+                y="Status",
+                orientation="h",
+                color="Status",
+                color_discrete_map=STATUS_COLORS,
+                text_auto=".2f",
+            )
+            fig_prob.update_traces(textposition="outside")
+            fig_prob.update_layout(showlegend=False)
+            fig_prob.update_xaxes(range=[0, 108])
+
+            st.plotly_chart(
+                rapikan(
+                    fig_prob,
+                    tinggi=280,
+                    x="Probabilitas (%)",
+                    y="Status",
+                    judul_grafik="Distribusi probabilitas prediksi per status",
+                ),
+                width="stretch",
+                theme=None,
+            )
+
+            with st.expander("Lihat tabel hasil prediksi lengkap"):
+                st.dataframe(df_pred, width="stretch", hide_index=True)
+
+# ---------------------------------------------------------------------------
 # [RENCANA 1] Isi KPI (1 Hero Card Besar + 5 Compact Card Kecil)
 # ---------------------------------------------------------------------------
 k = run("query_kpi", f).row(0, named=True)
@@ -1865,23 +2167,20 @@ with kpi_ph.container():
             )
 
 if not total_lap:
-    st.warning("Tidak ada data untuk kombinasi filter ini.")
+    kpi_slot.warning("Tidak ada data untuk kombinasi filter ini.")
+    for slot in (ph_b_chart, ph_ms_chart, ph_h_chart, ph_ph_chart, ph_j_chart,
+                 ph_dn_chart, ph_ks_chart, ph_tm_chart, ph_dr_chart, ph_peta,
+                 ph_wil_chart, ph_hot_tbl, ph_tabel):
+        slot.info("Tidak ada data untuk kombinasi filter ini.")
+    for slot in (ph_b_ins, ph_ms_ins, ph_h_ins, ph_ph_ins, ph_j_ins, ph_dn_ins,
+                 ph_ks_ins, ph_tm_ins, ph_dr_ins, ph_wil_ins, ph_hot_ins):
+        slot.empty()
     st.stop()
-
-tab1, tab2, tab3, tab_klasifikasi, tab4 = st.tabs(
-    ["Tren Temporal", "Distribusi", "Peta Wilayah", "Klasifikasi", "Tabel Data"]
-)
 
 # ---------------------------------------------------------------------------
 # [RENCANA 3] Tab 1 - Tren temporal (1 kolom tersusun ke bawah)
 # ---------------------------------------------------------------------------
 with tab1:
-    # 1. Tampilkan SEMUA judul + skeleton di awal (bisa langsung di-scroll sampai bawah)
-    ph_b_chart, ph_b_ins = siapkan_slot_grafik("trending-up", "Laporan per bulan", "chart", 360)
-    ph_ms_chart, ph_ms_ins = siapkan_slot_grafik("bar-chart", "Laporan masuk vs selesai", "chart", 360)
-    ph_h_chart, ph_h_ins = siapkan_slot_grafik("activity", "Tren harian dan moving average", "chart", 360)
-    ph_ph_chart, ph_ph_ins = siapkan_slot_grafik("calendar", "Pola per hari", "chart", 360)
-
     # 2. Isi satu per satu saat query selesai
     df_bulanan = _run_cached("query_tren_bulanan", f)
     with ph_b_chart.container():
@@ -2007,25 +2306,6 @@ with tab1:
 # [RENCANA 4] Tab 2 - Distribusi (1 kolom tersusun ke bawah)
 # ---------------------------------------------------------------------------
 with tab2:
-    # 1. Pre-render semua skeleton di awal
-    ph_j_chart, ph_j_ins = siapkan_slot_grafik("map-pin", "10 jalan dengan laporan terbanyak", "chart", 380)
-    ph_dn_chart, ph_dn_ins = siapkan_slot_grafik("pie-chart", "Distribusi kategori", "chart", 380)
-    ph_ks_chart, ph_ks_ins = siapkan_slot_grafik("stacked-bar", "Kategori berdasarkan status", "chart", 400)
-    ph_tm_chart, ph_tm_ins = siapkan_slot_grafik("grid", "Kategori pengaduan pada 10 jalan teratas", "chart", 420)
-
-    section_header("timer", "Waktu penyelesaian")
-    field_label("filter", "Kelompokkan durasi berdasarkan:")
-    dimensi = st.radio(
-        "Kelompokkan berdasarkan",
-        ["Kategori", "Departemen"],
-        horizontal=True,
-        label_visibility="collapsed",
-    )
-    ph_dr_chart = st.empty()
-    ph_dr_ins = st.empty()
-    ph_dr_chart.markdown(skeleton_chart_html(400), unsafe_allow_html=True)
-    ph_dr_ins.markdown(skeleton_insight_html(), unsafe_allow_html=True)
-
     # 2. Isi data satu per satu
     df_jalan = _run_cached("query_top_10_jalan", f)
     with ph_j_chart.container():
@@ -2309,14 +2589,6 @@ def render_peta_geospasial(active_filters: q.Filters):
 
 
 with tab3:
-    section_header("map", "Peta Persebaran Pengaduan Geospasial")
-    ph_peta = st.empty()
-    ph_peta.markdown(skeleton_map_html(520), unsafe_allow_html=True)
-
-    # Pre-render skeleton wilayah & hotspot agar bisa langsung di-scroll
-    ph_wil_chart, ph_wil_ins = siapkan_slot_grafik("compass", "Wilayah dengan laporan terbanyak", "chart", 420)
-    ph_hot_tbl, ph_hot_ins = siapkan_slot_grafik("target", "Titik dengan konsentrasi tertinggi", "table", 420)
-
     with ph_peta.container():
         render_peta_geospasial(f)
 
@@ -2361,260 +2633,12 @@ with tab3:
         ph_hot_ins.empty()
 
 # ---------------------------------------------------------------------------
-# [FITUR BARU] Tab Klasifikasi - Prediksi Status Laporan (Decision Tree)
-# ---------------------------------------------------------------------------
-OPSI_REQUEST_SOURCE = [
-    "Mobile App",
-    "Call",
-    "Self Service",
-    "Internet",
-    "Driver Self Report",
-    "Email",
-    "Walk-in",
-]
-OPSI_USER_ORG = [
-    "Self Service",
-    "LASAN",
-    "OCB",
-    "BSL",
-    "LADOT",
-    "BSS",
-    "LADBS",
-    "ITA",
-    "RAP",
-]
-OPSI_MOBILE_OS = ["Tidak Ada (None)", "Android", "iOS"]
-OPSI_APC = [
-    "South Los Angeles APC",
-    "Central APC",
-    "West Los Angeles APC",
-    "East Los Angeles APC",
-    "Silver Lake APC",
-    "South Valley APC",
-    "North Valley APC",
-    "Harbor APC",
-]
-OPSI_POLICE_PRECINCT = [
-    "SOUTHWEST",
-    "CENTRAL",
-    "WEST LOS ANGELES",
-    "HOLLENBECK",
-    "NORTHEAST",
-    "77TH STREET",
-    "DEVONSHIRE",
-    "FOOTHILL",
-    "HARBOR",
-    "HOLLYWOOD",
-    "MISSION",
-    "NEWTON",
-    "NORTH HOLLYWOOD",
-    "OLYMPIC",
-    "PACIFIC",
-    "RAMPART",
-    "SOUTHEAST",
-    "TOPANGA",
-    "VAN NUYS",
-    "WEST VALLEY",
-    "WILSHIRE",
-]
-
-with tab_klasifikasi:
-    section_header("cpu", "Prediksi Status Laporan (Decision Tree)")
-    icon_caption(
-        "info",
-        "Masukkan detail laporan pengaduan untuk memprediksi status penanganannya "
-        "beserta probabilitas tiap kelas menggunakan Decision_Tree_Model.pkl.",
-    )
-
-    with st.form("form_klasifikasi"):
-        c1, c2, c3 = st.columns(3, gap="medium")
-
-        with c1:
-            field_label("calendar", "Tanggal & Jam Laporan")
-            tgl_input = st.date_input(
-                "Tanggal Laporan",
-                value=date(2024, 12, 26),
-                format="DD/MM/YYYY",
-                label_visibility="collapsed",
-            )
-            jam_input = st.time_input(
-                "Jam Laporan",
-                value=time(8, 15),
-                label_visibility="collapsed",
-            )
-            field_label("tag", "Kategori Pengaduan")
-            req_type_in = st.selectbox(
-                "RequestType",
-                OPSI_KATEGORI if OPSI_KATEGORI else ["Bulky Items"],
-                label_visibility="collapsed",
-            )
-            field_label("layers", "Sumber Laporan")
-            req_source_in = st.selectbox(
-                "RequestSource",
-                OPSI_REQUEST_SOURCE,
-                label_visibility="collapsed",
-            )
-            field_label("building", "Organisasi Pelapor")
-            user_org_in = st.selectbox(
-                "CreatedByUserOrganization",
-                OPSI_USER_ORG,
-                label_visibility="collapsed",
-            )
-
-        with c2:
-            field_label("activity", "Sistem Operasi Mobile")
-            mobile_os_in = st.selectbox(
-                "MobileOS",
-                OPSI_MOBILE_OS,
-                label_visibility="collapsed",
-            )
-            field_label("check-circle", "Laporan Anonim")
-            anonymous_in = st.selectbox(
-                "Anonymous",
-                ["No", "Yes"],
-                label_visibility="collapsed",
-            )
-            field_label("check-square", "Alamat Terverifikasi")
-            addr_verified_in = st.selectbox(
-                "AddressVerified",
-                ["Yes", "No"],
-                label_visibility="collapsed",
-            )
-            field_label("map-pin", "ZipCode & Council District (CD)")
-            zc1, zc2 = st.columns(2)
-            with zc1:
-                zipcode_in = st.number_input(
-                    "ZipCode", min_value=90000, max_value=99999, value=90001, step=1
-                )
-            with zc2:
-                cd_in = st.number_input(
-                    "CD", min_value=1.0, max_value=15.0, value=9.0, step=1.0
-                )
-
-        with c3:
-            field_label("compass", "Koordinat Lokasi")
-            lc1, lc2 = st.columns(2)
-            with lc1:
-                lat_in = st.number_input(
-                    "Latitude", value=34.0522, format="%.4f", step=0.001
-                )
-            with lc2:
-                lon_in = st.number_input(
-                    "Longitude", value=-118.2437, format="%.4f", step=0.001
-                )
-            field_label("map", "APC (Area Planning Commission)")
-            apc_in = st.selectbox(
-                "APC",
-                OPSI_APC,
-                label_visibility="collapsed",
-            )
-            field_label("building", "Wilayah (Neighborhood Council)")
-            nc_in = st.selectbox(
-                "NCName",
-                OPSI_WILAYAH if OPSI_WILAYAH else ["South Park"],
-                label_visibility="collapsed",
-            )
-            field_label("target", "Police Precinct")
-            precinct_in = st.selectbox(
-                "PolicePrecinct",
-                OPSI_POLICE_PRECINCT,
-                label_visibility="collapsed",
-            )
-
-        submitted = st.form_submit_button(
-            "Prediksi Status Laporan",
-            use_container_width=True,
-        )
-
-    if submitted:
-        waktu_str = jam_input.strftime("%H:%M:%S") if jam_input else "08:15:00"
-        payload = {
-            "CreatedDate": f"{tgl_input.isoformat()} {waktu_str}",
-            "RequestType": req_type_in,
-            "RequestSource": req_source_in,
-            "CreatedByUserOrganization": user_org_in,
-            "MobileOS": None if mobile_os_in == "Tidak Ada (None)" else mobile_os_in,
-            "Anonymous": anonymous_in,
-            "AddressVerified": addr_verified_in,
-            "ZipCode": int(zipcode_in),
-            "Latitude": float(lat_in),
-            "Longitude": float(lon_in),
-            "APC": apc_in,
-            "CD": float(cd_in),
-            "NCName": nc_in,
-            "PolicePrecinct": precinct_in,
-        }
-
-        try:
-            with st.spinner("Menjalankan prediksi dengan model Decision Tree..."):
-                df_pred = q.predict_status(payload)
-        except Exception as err:
-            st.error(f"Gagal menjalankan prediksi: {err}")
-        else:
-            hasil = df_pred.row(0, named=True)
-            pred_status = hasil["Predicted Status"]
-            warna_status = STATUS_COLORS.get(pred_status, PRIMARY_BLUE)
-
-            prob_rows = [
-                {"Status": k.replace(" (%)", ""), "Probabilitas (%)": float(v)}
-                for k, v in hasil.items()
-                if k.endswith("(%)")
-            ]
-            prob_rows.sort(key=lambda r: r["Probabilitas (%)"], reverse=True)
-            top_prob = prob_rows[0]["Probabilitas (%)"] if prob_rows else 0.0
-
-            st.markdown(
-                f"""
-                <div class="pred-card">
-                    <div>
-                        <div class="pred-label">Prediksi Status Laporan</div>
-                        <div class="pred-value" style="color: {warna_status};">
-                            {html.escape(pred_status)}
-                        </div>
-                    </div>
-                    <span class="pred-badge" style="background: {warna_status};">
-                        Keyakinan {top_prob:.2f}%
-                    </span>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-
-            df_prob = pd.DataFrame(prob_rows).sort_values("Probabilitas (%)")
-            fig_prob = px.bar(
-                df_prob,
-                x="Probabilitas (%)",
-                y="Status",
-                orientation="h",
-                color="Status",
-                color_discrete_map=STATUS_COLORS,
-                text_auto=".2f",
-            )
-            fig_prob.update_traces(textposition="outside")
-            fig_prob.update_layout(showlegend=False)
-            fig_prob.update_xaxes(range=[0, 108])
-
-            st.plotly_chart(
-                rapikan(
-                    fig_prob,
-                    tinggi=280,
-                    x="Probabilitas (%)",
-                    y="Status",
-                    judul_grafik="Distribusi probabilitas prediksi per status",
-                ),
-                width="stretch",
-                theme=None,
-            )
-
-            with st.expander("Lihat tabel hasil prediksi lengkap"):
-                st.dataframe(df_pred, width="stretch", hide_index=True)
-
-# ---------------------------------------------------------------------------
 # [RENCANA 6] Tab 4 - Tabel detail
 # ---------------------------------------------------------------------------
 with tab4:
     section_header("table", "Rincian Data Pengaduan")
     total = run("query_jumlah_baris", f)
+    ph_tabel.empty()
     col_a, col_b, _ = st.columns([1, 1, 3])
     with col_a:
         field_label("list", "Baris per halaman")
