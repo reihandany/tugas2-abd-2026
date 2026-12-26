@@ -18,6 +18,7 @@ PEMETAAN KE PROPOSAL (Bagian 5 - Rencana Tampilan Dashboard):
     [RENCANA 4] Tab 2 - Analisis Distribusi & Anomali
     [RENCANA 5] Tab 3 - Peta Wilayah / Spasial
     [RENCANA 6] Tab 4 - Tabel Data Detail
+    [FITUR BARU] Tab Klasifikasi - Prediksi Status Laporan (Decision Tree)
     [PENDUKUNG] Bukan tampilan dashboard (dokumentasi / optimasi)
 """
 
@@ -26,9 +27,12 @@ from __future__ import annotations
 import tempfile
 from dataclasses import dataclass
 from datetime import date
+from functools import lru_cache
 from pathlib import Path
 
 import duckdb
+import joblib
+import pandas as pd
 import polars as pl
 
 # ---------------------------------------------------------------------------
@@ -42,6 +46,34 @@ HF_CANDIDATE_URIS = (
 AGG_PATH = Path("data/processed/agg_daily.parquet")  # opsional (export_agregat)
 
 TAHUN_DATA = 2024  # batas "laporan selesai" pada query masuk vs selesai
+
+# ---------------------------------------------------------------------------
+# Konfigurasi Model Klasifikasi (Decision Tree)
+# ---------------------------------------------------------------------------
+MODEL_PATH = Path(__file__).resolve().parent / "Decision_Tree_Model.pkl"
+# Jika file .pkl disimpan di dalam folder src/, ganti baris di atas menjadi:
+# MODEL_PATH = Path(__file__).resolve().parent / "Decision_Tree_Model.pkl"
+
+FITUR_MODEL = [
+    "RequestType",
+    "RequestSource",
+    "CreatedByUserOrganization",
+    "MobileOS",
+    "Anonymous",
+    "AddressVerified",
+    "ZipCode",
+    "Latitude",
+    "Longitude",
+    "APC",
+    "CD",
+    "NCName",
+    "PolicePrecinct",
+    "CreatedYear",
+    "CreatedMonth",
+    "CreatedDay",
+    "CreatedHour",
+    "CreatedDayOfWeek",
+]
 
 # Kolom yang harus ada di file mentah
 KOLOM_WAJIB = {
@@ -643,6 +675,81 @@ def query_jumlah_baris(con, filters: Filters | None = None) -> int:
 
 
 # ===========================================================================
+# [FITUR BARU] KLASIFIKASI STATUS LAPORAN (DECISION TREE)
+# ===========================================================================
+@lru_cache(maxsize=2)
+def load_model(model_path: str = str(MODEL_PATH)):
+    """Load model Decision Tree (.pkl) sekali saja agar hemat RAM & cepat."""
+    path = Path(model_path)
+    if not path.exists():
+        raise FileNotFoundError(
+            f"File model tidak ditemukan di: {path}. "
+            "Pastikan Decision_Tree_Model.pkl sudah ada di path tersebut."
+        )
+    return joblib.load(path)
+
+
+def _prepare_prediction_features(
+    data: dict | list[dict] | pd.DataFrame | pl.DataFrame,
+) -> pd.DataFrame:
+    """Konversi input ke pandas DataFrame + feature engineering CreatedDate."""
+    if isinstance(data, dict):
+        df = pd.DataFrame([data])
+    elif isinstance(data, list):
+        df = pd.DataFrame(data)
+    elif isinstance(data, pl.DataFrame):
+        df = data.to_pandas()
+    elif isinstance(data, pd.DataFrame):
+        df = data.copy()
+    else:
+        raise TypeError(
+            "Input harus berupa dict, list[dict], pandas DataFrame, atau Polars DataFrame."
+        )
+
+    if "CreatedDate" in df.columns:
+        dt = pd.to_datetime(df["CreatedDate"])
+        df["CreatedYear"] = dt.dt.year
+        df["CreatedMonth"] = dt.dt.month
+        df["CreatedDay"] = dt.dt.day
+        df["CreatedHour"] = dt.dt.hour
+        df["CreatedDayOfWeek"] = dt.dt.dayofweek
+        df = df.drop(columns=["CreatedDate"])
+
+    kurang = [kol for kol in FITUR_MODEL if kol not in df.columns]
+    if kurang:
+        raise ValueError(f"Kolom fitur berikut belum ada di input: {kurang}")
+
+    return df[FITUR_MODEL]
+
+
+def predict_status(
+    data: dict | list[dict] | pd.DataFrame | pl.DataFrame,
+    model_path: Path | str = MODEL_PATH,
+) -> pl.DataFrame:
+    """Prediksi status laporan beserta probabilitas (%) dalam Polars DataFrame.
+
+    Bisa dipanggil untuk 1 data (dict) dari form Streamlit maupun batch (list/DataFrame).
+    """
+    model = load_model(str(model_path))
+    X = _prepare_prediction_features(data)
+
+    predictions = model.predict(X)
+    probabilities = model.predict_proba(X)
+
+    rows = []
+    for i, pred in enumerate(predictions):
+        row = {
+            "Data": f"Data {i + 1}",
+            "Predicted Status": str(pred),
+        }
+        for status, prob in zip(model.classes_, probabilities[i]):
+            row[f"{status} (%)"] = round(float(prob) * 100, 2)
+        rows.append(row)
+
+    return pl.DataFrame(rows)
+
+
+# ===========================================================================
 # [PENDUKUNG] PEMERIKSAAN KUALITAS DATA (untuk dokumentasi cleaning)
 # ===========================================================================
 def query_kualitas_data(con):
@@ -728,3 +835,41 @@ if __name__ == "__main__":
         print(f"[OK] {nama:<22} shape={df.shape}")
     print(query_kpi(con))
     print(query_kualitas_data(con))
+
+    # Uji cepat prediksi model Decision Tree
+    sample_data = [
+        {
+            "CreatedDate": "2024-12-26 08:15:00",
+            "RequestType": "Bulky Items",
+            "RequestSource": "Mobile App",
+            "CreatedByUserOrganization": "Self Service",
+            "MobileOS": "Android",
+            "Anonymous": "No",
+            "AddressVerified": "Yes",
+            "ZipCode": 90001,
+            "Latitude": 34.0522,
+            "Longitude": -118.2437,
+            "APC": "South Los Angeles APC",
+            "CD": 9.0,
+            "NCName": "South Park",
+            "PolicePrecinct": "SOUTHWEST",
+        },
+        {
+            "CreatedDate": "2024-12-26 10:30:00",
+            "RequestType": "Graffiti Removal",
+            "RequestSource": "Call",
+            "CreatedByUserOrganization": "LASAN",
+            "MobileOS": None,
+            "Anonymous": "Yes",
+            "AddressVerified": "Yes",
+            "ZipCode": 90012,
+            "Latitude": 34.0614,
+            "Longitude": -118.2450,
+            "APC": "Central APC",
+            "CD": 13.0,
+            "NCName": "Chinatown",
+            "PolicePrecinct": "CENTRAL",
+        },
+    ]
+    print("\n[OK] Hasil Prediksi Decision Tree:")
+    print(predict_status(sample_data))

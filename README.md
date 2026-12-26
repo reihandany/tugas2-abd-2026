@@ -1,5 +1,5 @@
 ---
-title: Dashboard Analitik Big Data
+title: CivicLens
 emoji: 📊
 colorFrom: blue
 colorTo: green
@@ -82,17 +82,17 @@ Kontribusi setiap anggota dinilai dari riwayat commit, jadi pastikan akun GitHub
 
 Identitas lengkap (nama, NIM, akun GitHub) dicantumkan di [`identitas.md`](identitas.md). Tabel berikut menjelaskan pembagian peran:
 
-| No | Nama | Peran / Kontribusi Utama |
-|:--:|------|--------------------------|
-| 1 | Reihandany Cahya Mardika | Lead Architect / Data Pipeline |
-| 2 | M. Ramadhan Titan Dwi Cahya | Backend Query / DuckDB Engine |
-| 3 | Reihandany Cahya Mardika | Frontend Streamlit / Visualisasi |
+| No | Nama | Peran | Kontribusi Utama |
+|:--:|------|-------|------------------|
+| 1 | [Nama Mahasiswa 1] | Data Backend | src/, tests/, data/README.md, dataset di HuggingFace Datasets |
+| 2 | [Nama Mahasiswa 2] | Aplikasi Frontend | app.py, pages/ (jika ada), .streamlit/config.toml |
+| 3 | [Nama Mahasiswa 3] | Repo & Deploy Maintainer | .github/, Dockerfile, requirements.txt, README.md, pengaturan repo dan Streamlit Community Cloud |
 
 ---
 
 ## Tautan Produk Data
 
-- **Live Dashboard (HuggingFace Spaces):** `https://huggingface.co/spaces/[username_hf]/[nama_app]`
+- **Live Dashboard (Render):** `https://tugas2-abd-2026.onrender.com/`
 - **Video Demo (3–5 Menit):** `https://youtu.be/[video_id]` atau Google Drive Link
 
 ---
