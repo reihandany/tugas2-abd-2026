@@ -50,7 +50,7 @@ TAHUN_DATA = 2024  # batas "laporan selesai" pada query masuk vs selesai
 # ---------------------------------------------------------------------------
 # Konfigurasi Model Klasifikasi (Decision Tree)
 # ---------------------------------------------------------------------------
-MODEL_PATH = Path(__file__).resolve().parent / "Decision_Tree_Model.pkl"
+MODEL_PATH = Path(__file__).resolve().parent.parent / "Decision_Tree_Model.pkl"
 # Jika file .pkl disimpan di dalam folder src/, ganti baris di atas menjadi:
 # MODEL_PATH = Path(__file__).resolve().parent / "Decision_Tree_Model.pkl"
 

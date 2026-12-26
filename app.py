@@ -3,23 +3,25 @@
 Struktur mengikuti Bagian 5 proposal:
     [RENCANA 1] KPI header (Bento: 1 Hero + 5 Compact)   [RENCANA 2] Filter (di bawah KPI)
     [RENCANA 3] Tab 1 Tren                                [RENCANA 4] Tab 2 Distribusi & Anomali
-    [RENCANA 5] Tab 3 Peta                                [RENCANA 6] Tab 4 Tabel detail
+    [RENCANA 5] Tab 3 Peta                                [FITUR BARU] Tab 4 Klasifikasi
+    [RENCANA 6] Tab 5 Tabel detail
 
 Semua data diambil dari src/queries.py (DuckDB -> Polars).
 Jalankan: streamlit run app.py
 
 Versi ini menambahkan UX loading:
-    - Loading screen saat koneksi pertama ke Hugging Face (DuckDB + opsi filter)
-    - Skeleton shimmer untuk KPI, grafik, peta, dan tabel selama query berjalan
+- Loading screen saat koneksi pertama ke Hugging Face (DuckDB + opsi filter)
+- Skeleton shimmer untuk KPI, grafik, peta, dan tabel selama query berjalan
 """
 
 from __future__ import annotations
 
 import html
 import math
-from datetime import date
+from datetime import date, time
 from urllib.parse import quote
 
+import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
@@ -52,7 +54,7 @@ PRIMARY_BLACK = PRIMARY_BLUE
 # Donut: skala biru bertahap dengan kontras jelas
 MONOCHROME = [DEEP_BLUE, PRIMARY_BLUE, SKY_BLUE, SOFT_BLUE, ICE_BLUE]
 
-# Status laporan: tiap level berbeda jelas dalam spektrum biru
+# Status laporan: tiap level berbeda jelas dalam spektrum biru/semantik
 STATUS_COLORS = {
     "Closed": "#16A34A",
     "Open": "#D97706",
@@ -119,9 +121,10 @@ ICONS: dict[str, str] = {
     "list": "<line x1='8' y1='6' x2='21' y2='6'/><line x1='8' y1='12' x2='21' y2='12'/><line x1='8' y1='18' x2='21' y2='18'/><line x1='3' y1='6' x2='3.01' y2='6'/><line x1='3' y1='12' x2='3.01' y2='12'/><line x1='3' y1='18' x2='3.01' y2='18'/>",
     "file-text": "<path d='M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z'/><polyline points='14 2 14 8 20 8'/><line x1='16' y1='13' x2='8' y2='13'/><line x1='16' y1='17' x2='8' y2='17'/>",
     "alert": "<path d='M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z'/><line x1='12' y1='9' x2='12' y2='13'/><line x1='12' y1='17' x2='12.01' y2='17'/>",
+    "cpu": "<rect x='4' y='4' width='16' height='16' rx='2'/><rect x='9' y='9' width='6' height='6'/><line x1='9' y1='1' x2='9' y2='4'/><line x1='15' y1='1' x2='15' y2='4'/><line x1='9' y1='20' x2='9' y2='23'/><line x1='15' y1='20' x2='15' y2='23'/><line x1='20' y1='9' x2='23' y2='9'/><line x1='20' y1='14' x2='23' y2='14'/><line x1='1' y1='9' x2='4' y2='9'/><line x1='1' y1='14' x2='4' y2='14'/>",
 }
 
-TAB_ICONS = ["trending-up", "pie-chart", "map-pin", "table"]
+TAB_ICONS = ["trending-up", "pie-chart", "map-pin", "cpu", "table"]
 
 
 def _mask(inner: str) -> str:
@@ -313,14 +316,12 @@ def build_chart_title(base_title: str, filters: q.Filters | None) -> tuple[str, 
         )
         klausa_detail_polos.append(f"di {filters.nc_name}, LA")
 
-    # Jika hanya waktu (tanpa kategori/status/lokasi), sambung langsung menjadi satu kalimat utuh
     if not klausa_detail_html:
         return f"{judul_utama} {waktu_html}", 44
 
     subjudul_html = f"{' '.join(klausa_detail_html)} {waktu_html}"
     subjudul_polos = f"{' '.join(klausa_detail_polos)} {waktu_polos}"
 
-    # Jika masih ringkas, tampilkan 1 baris; jika panjang, pisahkan judul & keterangan ke 2 baris
     if len(base_title) + len(subjudul_polos) <= 72:
         return f"{judul_utama} — {subjudul_html}", 44
 
@@ -1125,7 +1126,6 @@ label[data-baseweb="radio"] > div:first-child { border-color: #94A3B8 !important
     to   { opacity: 1; }
 }
 
-/* Blok shimmer dasar: biru sangat pucat, selaras palet */
 .sk {
     display: block;
     background: linear-gradient(90deg, #E6EEF9 0%, #F6F9FE 45%, #E6EEF9 90%);
@@ -1134,7 +1134,6 @@ label[data-baseweb="radio"] > div:first-child { border-color: #94A3B8 !important
     border-radius: 10px;
 }
 
-/* Kartu skeleton: meniru kartu grafik asli (ukuran, border, bayangan) */
 .sk-card {
     box-sizing: border-box;
     display: flex;
@@ -1184,7 +1183,6 @@ label[data-baseweb="radio"] > div:first-child { border-color: #94A3B8 !important
 .sk-w3 { flex: 1; }
 .sk-line { height: 12px; border-radius: 6px; }
 
-/* KPI skeleton: grid sama dengan layout hero + 5 kartu kecil */
 .sk-kpi-grid {
     display: grid;
     grid-template-columns: 1.25fr 2.35fr;
@@ -1262,7 +1260,6 @@ label[data-baseweb="radio"] > div:first-child { border-color: #94A3B8 !important
 .sk-kpi-icon { width: 34px; height: 34px; border-radius: 10px; flex-shrink: 0; }
 .sk-kpi-val { height: 22px; width: 52%; border-radius: 8px; }
 
-/* Loading screen koneksi pertama ke Hugging Face */
 .boot-loader {
     display: flex;
     align-items: center;
@@ -1324,7 +1321,6 @@ label[data-baseweb="radio"] > div:first-child { border-color: #94A3B8 !important
     animation: sk-slide 1.3s ease-in-out infinite;
 }
 
-/* Konten asli muncul halus setelah skeleton hilang */
 [data-testid="stPlotlyChart"],
 .apple-kpi-hero,
 .apple-kpi-mini {
@@ -1338,6 +1334,65 @@ label[data-baseweb="radio"] > div:first-child { border-color: #94A3B8 !important
     .sk, .sk-hero-line::after, .sk-hero-pill::after, .sk-hero-ico::after,
     .sk-kpi-hero::after, .boot-fill, .sk-map-pulse { animation: none; }
     .boot-ring::before { animation-duration: 2.4s; }
+}
+
+/* ---------- Tab Klasifikasi (form & kartu hasil prediksi) ---------- */
+[data-testid="stForm"] {
+    background: linear-gradient(180deg, #FFFFFF 0%, #F5F9FF 100%) !important;
+    border: 1px solid var(--line) !important;
+    border-radius: 22px !important;
+    padding: 1.35rem 1.5rem 1.45rem 1.5rem !important;
+    box-shadow: var(--shadow-sm) !important;
+}
+[data-testid="stFormSubmitButton"] button {
+    min-height: 44px !important;
+    border-radius: 12px !important;
+    font-weight: 600 !important;
+    color: #FFFFFF !important;
+    background: var(--badge) !important;
+    border: 1px solid rgba(255, 255, 255, 0.25) !important;
+    box-shadow: 0 6px 16px rgba(0, 102, 204, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.32) !important;
+}
+[data-testid="stFormSubmitButton"] button p {
+    color: #FFFFFF !important;
+    font-weight: 600 !important;
+}
+[data-testid="stFormSubmitButton"] button:hover {
+    transform: translateY(-1px);
+    box-shadow: 0 10px 22px rgba(0, 102, 204, 0.30) !important;
+}
+.pred-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    background: linear-gradient(165deg, #FFFFFF 0%, #F4F8FD 100%);
+    border: 1px solid var(--line-strong);
+    border-radius: 20px;
+    padding: 1.25rem 1.5rem;
+    margin: 1rem 0 1.2rem 0;
+    box-shadow: var(--shadow-md);
+}
+.pred-label {
+    font-size: 0.78rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+    margin-bottom: 0.25rem;
+}
+.pred-value {
+    font-size: 1.9rem;
+    font-weight: 700;
+    letter-spacing: -0.025em;
+    line-height: 1.1;
+}
+.pred-badge {
+    padding: 6px 14px;
+    border-radius: 999px;
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: #FFFFFF;
 }
 
 /*ICONS*/
@@ -1362,11 +1417,7 @@ def _run_cached(nama: str, filters: q.Filters, **kwargs):
 
 
 def run(nama: str, filters: q.Filters, **kwargs):
-    """Seperti query_* ber-cache, tetapi menampilkan skeleton selama query berjalan.
-
-    Skeleton dipasang di posisi yang akan ditempati grafik/tabel, lalu dihapus
-    begitu data siap (atau langsung bila hasil sudah ada di cache).
-    """
+    """Seperti query_* ber-cache, tetapi menampilkan skeleton selama query berjalan."""
     sk = _skeleton_untuk(nama)
     if sk is None:
         return _run_cached(nama, filters, **kwargs)
@@ -1505,7 +1556,6 @@ st.markdown(
 
 # ---------------------------------------------------------------------------
 # Loading screen: koneksi DuckDB -> Hugging Face + opsi filter
-# Hanya terasa lama pada akses pertama; setelahnya semua dari cache.
 # ---------------------------------------------------------------------------
 boot = st.empty()
 boot.markdown(
@@ -1529,7 +1579,6 @@ boot.empty()
 
 # ---------------------------------------------------------------------------
 # [RENCANA 1] KPI - tempat disiapkan dulu (di atas), diisi setelah filter dibaca
-# Skeleton KPI tampil sampai data KPI siap.
 # ---------------------------------------------------------------------------
 kpi_slot = st.container(key="kpi")
 kpi_ph = kpi_slot.empty()
@@ -1679,7 +1728,6 @@ pct_terbuka = (k["laporan_terbuka"] / total_denom) * 100
 pct_batal = (k["laporan_dibatalkan"] / total_denom) * 100
 pct_alih = (k["laporan_dialihkan"] / total_denom) * 100
 
-# kpi_ph.container() menggantikan skeleton KPI dengan kartu asli
 with kpi_ph.container():
     col_hero, col_grid = st.columns([1.25, 2.35], gap="medium")
 
@@ -1741,8 +1789,8 @@ if not total_lap:
     st.warning("Tidak ada data untuk kombinasi filter ini.")
     st.stop()
 
-tab1, tab2, tab3, tab4 = st.tabs(
-    ["Tren Temporal", "Distribusi", "Peta Wilayah", "Tabel Data"]
+tab1, tab2, tab3, tab_klasifikasi, tab4 = st.tabs(
+    ["Tren Temporal", "Distribusi", "Peta Wilayah", "Klasifikasi", "Tabel Data"]
 )
 
 # ---------------------------------------------------------------------------
@@ -2131,6 +2179,255 @@ with tab3:
         st.info("Tidak ada data untuk kombinasi filter ini.")
     else:
         st.dataframe(df_hot, width="stretch", hide_index=True, height=420)
+
+# ---------------------------------------------------------------------------
+# [FITUR BARU] Tab Klasifikasi - Prediksi Status Laporan (Decision Tree)
+# ---------------------------------------------------------------------------
+OPSI_REQUEST_SOURCE = [
+    "Mobile App",
+    "Call",
+    "Self Service",
+    "Internet",
+    "Driver Self Report",
+    "Email",
+    "Walk-in",
+]
+OPSI_USER_ORG = [
+    "Self Service",
+    "LASAN",
+    "OCB",
+    "BSL",
+    "LADOT",
+    "BSS",
+    "LADBS",
+    "ITA",
+    "RAP",
+]
+OPSI_MOBILE_OS = ["Tidak Ada (None)", "Android", "iOS"]
+OPSI_APC = [
+    "South Los Angeles APC",
+    "Central APC",
+    "West Los Angeles APC",
+    "East Los Angeles APC",
+    "Silver Lake APC",
+    "South Valley APC",
+    "North Valley APC",
+    "Harbor APC",
+]
+OPSI_POLICE_PRECINCT = [
+    "SOUTHWEST",
+    "CENTRAL",
+    "WEST LOS ANGELES",
+    "HOLLENBECK",
+    "NORTHEAST",
+    "77TH STREET",
+    "DEVONSHIRE",
+    "FOOTHILL",
+    "HARBOR",
+    "HOLLYWOOD",
+    "MISSION",
+    "NEWTON",
+    "NORTH HOLLYWOOD",
+    "OLYMPIC",
+    "PACIFIC",
+    "RAMPART",
+    "SOUTHEAST",
+    "TOPANGA",
+    "VAN NUYS",
+    "WEST VALLEY",
+    "WILSHIRE",
+]
+
+with tab_klasifikasi:
+    section_header("cpu", "Prediksi Status Laporan (Decision Tree)")
+    icon_caption(
+        "info",
+        "Masukkan detail laporan pengaduan untuk memprediksi status penanganannya "
+        "beserta probabilitas tiap kelas menggunakan Decision_Tree_Model.pkl.",
+    )
+
+    with st.form("form_klasifikasi"):
+        c1, c2, c3 = st.columns(3, gap="medium")
+
+        with c1:
+            field_label("calendar", "Tanggal & Jam Laporan")
+            tgl_input = st.date_input(
+                "Tanggal Laporan",
+                value=date(2024, 12, 26),
+                format="DD/MM/YYYY",
+                label_visibility="collapsed",
+            )
+            jam_input = st.time_input(
+                "Jam Laporan",
+                value=time(8, 15),
+                label_visibility="collapsed",
+            )
+            field_label("tag", "Kategori Pengaduan")
+            req_type_in = st.selectbox(
+                "RequestType",
+                OPSI_KATEGORI if OPSI_KATEGORI else ["Bulky Items"],
+                label_visibility="collapsed",
+            )
+            field_label("layers", "Sumber Laporan")
+            req_source_in = st.selectbox(
+                "RequestSource",
+                OPSI_REQUEST_SOURCE,
+                label_visibility="collapsed",
+            )
+            field_label("building", "Organisasi Pelapor")
+            user_org_in = st.selectbox(
+                "CreatedByUserOrganization",
+                OPSI_USER_ORG,
+                label_visibility="collapsed",
+            )
+
+        with c2:
+            field_label("activity", "Sistem Operasi Mobile")
+            mobile_os_in = st.selectbox(
+                "MobileOS",
+                OPSI_MOBILE_OS,
+                label_visibility="collapsed",
+            )
+            field_label("check-circle", "Laporan Anonim")
+            anonymous_in = st.selectbox(
+                "Anonymous",
+                ["No", "Yes"],
+                label_visibility="collapsed",
+            )
+            field_label("check-square", "Alamat Terverifikasi")
+            addr_verified_in = st.selectbox(
+                "AddressVerified",
+                ["Yes", "No"],
+                label_visibility="collapsed",
+            )
+            field_label("map-pin", "ZipCode & Council District (CD)")
+            zc1, zc2 = st.columns(2)
+            with zc1:
+                zipcode_in = st.number_input(
+                    "ZipCode", min_value=90000, max_value=99999, value=90001, step=1
+                )
+            with zc2:
+                cd_in = st.number_input(
+                    "CD", min_value=1.0, max_value=15.0, value=9.0, step=1.0
+                )
+
+        with c3:
+            field_label("compass", "Koordinat Lokasi")
+            lc1, lc2 = st.columns(2)
+            with lc1:
+                lat_in = st.number_input(
+                    "Latitude", value=34.0522, format="%.4f", step=0.001
+                )
+            with lc2:
+                lon_in = st.number_input(
+                    "Longitude", value=-118.2437, format="%.4f", step=0.001
+                )
+            field_label("map", "APC (Area Planning Commission)")
+            apc_in = st.selectbox(
+                "APC",
+                OPSI_APC,
+                label_visibility="collapsed",
+            )
+            field_label("building", "Wilayah (Neighborhood Council)")
+            nc_in = st.selectbox(
+                "NCName",
+                OPSI_WILAYAH if OPSI_WILAYAH else ["South Park"],
+                label_visibility="collapsed",
+            )
+            field_label("target", "Police Precinct")
+            precinct_in = st.selectbox(
+                "PolicePrecinct",
+                OPSI_POLICE_PRECINCT,
+                label_visibility="collapsed",
+            )
+
+        submitted = st.form_submit_button(
+            "Prediksi Status Laporan",
+            use_container_width=True,
+        )
+
+    if submitted:
+        waktu_str = jam_input.strftime("%H:%M:%S") if jam_input else "08:15:00"
+        payload = {
+            "CreatedDate": f"{tgl_input.isoformat()} {waktu_str}",
+            "RequestType": req_type_in,
+            "RequestSource": req_source_in,
+            "CreatedByUserOrganization": user_org_in,
+            "MobileOS": None if mobile_os_in == "Tidak Ada (None)" else mobile_os_in,
+            "Anonymous": anonymous_in,
+            "AddressVerified": addr_verified_in,
+            "ZipCode": int(zipcode_in),
+            "Latitude": float(lat_in),
+            "Longitude": float(lon_in),
+            "APC": apc_in,
+            "CD": float(cd_in),
+            "NCName": nc_in,
+            "PolicePrecinct": precinct_in,
+        }
+
+        try:
+            with st.spinner("Menjalankan prediksi dengan model Decision Tree..."):
+                df_pred = q.predict_status(payload)
+        except Exception as err:
+            st.error(f"Gagal menjalankan prediksi: {err}")
+        else:
+            hasil = df_pred.row(0, named=True)
+            pred_status = hasil["Predicted Status"]
+            warna_status = STATUS_COLORS.get(pred_status, PRIMARY_BLUE)
+
+            prob_rows = [
+                {"Status": k.replace(" (%)", ""), "Probabilitas (%)": float(v)}
+                for k, v in hasil.items()
+                if k.endswith("(%)")
+            ]
+            prob_rows.sort(key=lambda r: r["Probabilitas (%)"], reverse=True)
+            top_prob = prob_rows[0]["Probabilitas (%)"] if prob_rows else 0.0
+
+            st.markdown(
+                f"""
+                <div class="pred-card">
+                    <div>
+                        <div class="pred-label">Prediksi Status Laporan</div>
+                        <div class="pred-value" style="color: {warna_status};">
+                            {html.escape(pred_status)}
+                        </div>
+                    </div>
+                    <span class="pred-badge" style="background: {warna_status};">
+                        Keyakinan {top_prob:.2f}%
+                    </span>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+            df_prob = pd.DataFrame(prob_rows).sort_values("Probabilitas (%)")
+            fig_prob = px.bar(
+                df_prob,
+                x="Probabilitas (%)",
+                y="Status",
+                orientation="h",
+                color="Status",
+                color_discrete_map=STATUS_COLORS,
+                text_auto=".2f",
+            )
+            fig_prob.update_traces(textposition="outside")
+            fig_prob.update_layout(showlegend=False)
+            fig_prob.update_xaxes(range=[0, 108])
+
+            st.plotly_chart(
+                rapikan(
+                    fig_prob,
+                    tinggi=280,
+                    x="Probabilitas (%)",
+                    y="Status",
+                    judul_grafik="Distribusi probabilitas prediksi per status",
+                ),
+                width="stretch",
+                theme=None,
+            )
+
+            with st.expander("Lihat tabel hasil prediksi lengkap"):
+                st.dataframe(df_pred, width="stretch", hide_index=True)
 
 # ---------------------------------------------------------------------------
 # [RENCANA 6] Tab 4 - Tabel detail
