@@ -1,9 +1,10 @@
-
 import joblib
 import pandas as pd
+from pathlib import Path
 
 # 1. LOAD MODEL
-model = joblib.load("Decision_Tree_Model.pkl")
+MODEL_PATH = Path(__file__).resolve().parent / "Decision_Tree_Model.pkl"
+model = joblib.load(MODEL_PATH)
 
 print("=" * 60)
 print("DECISION TREE CLASSIFICATION - EXTERNAL TESTING")
