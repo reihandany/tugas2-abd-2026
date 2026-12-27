@@ -34,7 +34,6 @@ import duckdb
 import joblib
 import pandas as pd
 import polars as pl
-
 # ---------------------------------------------------------------------------
 # Konfigurasi Sumber Data (Hugging Face Public Dataset)
 # ---------------------------------------------------------------------------
@@ -685,6 +684,15 @@ def load_model(model_path: str = str(MODEL_PATH)):
         raise FileNotFoundError(
             f"File model tidak ditemukan di: {path}. "
             "Pastikan Decision_Tree_Model.pkl sudah ada di path tersebut."
+        )
+
+    import sys
+    import sklearn
+
+    if sklearn.__version__ != "1.8.0":
+        raise RuntimeError(
+            f"Model butuh scikit-learn 1.8.0, yang terpasang "
+            f"{sklearn.__version__} di {sys.executable}"
         )
     return joblib.load(path)
 
