@@ -1622,7 +1622,7 @@ st.markdown(
     <div class="apple-hero">
         <div class="apple-hero-icon"><span class="apple-svg-icon icon-landmark"></span></div>
         <div>
-            <div class="apple-hero-title">LA 311 Public Service Analytics</div>
+            <div class="apple-hero-title">CivicLens</div>
             <p class="apple-hero-subtitle">
                 <span class="apple-svg-icon icon-compass"></span>
                 <span>Persebaran dan penanganan pengaduan masyarakat Los Angeles, 2024</span>
