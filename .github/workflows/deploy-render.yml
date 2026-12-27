@@ -1,13 +1,17 @@
 name: Deploy to Render
 
 on:
-  push:
+  workflow_run:
+    workflows: ["Lint and App Validation"]
+    types:
+      - completed
     branches:
       - main
 
 jobs:
   deploy:
+    if: ${{ github.event.workflow_run.conclusion == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - name: Trigger Render Deploy
-        run: curl -fsS -X POST "${{ secrets.RENDER_DEPLOY_HOOK_URL }}"
+        run: curl -fsS -X POST "https://api.render.com/deploy/srv-dchon73l550s73e8tor0?key=7kgu6EMhn7U"
