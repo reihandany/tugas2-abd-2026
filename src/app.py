@@ -13,7 +13,7 @@ Versi ini menambahkan UX loading:
 - Loading screen saat koneksi pertama ke Hugging Face (DuckDB + opsi filter)
 - Skeleton shimmer untuk KPI, grafik, peta, dan tabel selama query berjalan
 """
-# e
+
 from __future__ import annotations
 
 import html
